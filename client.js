@@ -4009,7 +4009,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function FlowSwarmDialog({ flow, snapshot, call, notify, onClose, startSession, getWorkspaceId, openSession }) {
+    function FlowSwarmDialog({ flow, snapshot, call, notify, onClose, startSession, getWorkspaceId, openSession, getCurrentSessionId }) {
       const [prompt, setPrompt] = useState(() => buildFlowDispatchPrompt(flow, snapshot));
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
@@ -4021,7 +4021,10 @@ window.__ModuleLoader__.load({
         if (!requestIdRef.current) requestIdRef.current = uid();
         setBusy(true);
         setError('');
-        const result = await call('flow.confirm', { id: flow.id, prompt }, requestIdRef.current);
+        const sessionId = typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : undefined;
+        const payload = { id: flow.id, prompt };
+        if (sessionId) payload.sessionId = sessionId;
+        const result = await call('flow.confirm', payload, requestIdRef.current);
         setBusy(false);
         if (!result.ok) {
           setError(result.error || '开启蜂群模式失败，请重试。');
@@ -4320,6 +4323,7 @@ window.__ModuleLoader__.load({
       const openSession = props && typeof props.openSession === 'function' ? props.openSession : null;
       const startSession = props && typeof props.startSession === 'function' ? props.startSession : null;
       const getWorkspaceId = props && typeof props.getWorkspaceId === 'function' ? props.getWorkspaceId : null;
+      const getCurrentSessionId = props && typeof props.getCurrentSessionId === 'function' ? props.getCurrentSessionId : null;
       const [data, setData] = useState(null);
       const [loadError, setLoadError] = useState('');
       const [syncError, setSyncError] = useState('');
@@ -4836,6 +4840,7 @@ window.__ModuleLoader__.load({
           startSession,
           getWorkspaceId,
           openSession,
+          getCurrentSessionId,
         });
       } else if (dialog?.kind === 'reset') {
         dialogNode = h(ResetDialog, { call, notify, onClose: () => setDialog(null) });
@@ -5605,6 +5610,19 @@ window.__ModuleLoader__.load({
             if (typeof workspace.currentWorkspaceId === 'function') return workspace.currentWorkspaceId();
             const state = typeof workspace.getState === 'function' ? workspace.getState() : null;
             return state && state.workspaceId ? state.workspaceId : undefined;
+          },
+          getCurrentSessionId: () => {
+            const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace;
+            if (!workspace) return undefined;
+            try {
+              const selection = workspace.selection;
+              const snapshot = selection && typeof selection.getSnapshot === 'function' ? selection.getSnapshot() : null;
+              if (snapshot && snapshot.sessionId) return snapshot.sessionId;
+              if (workspace.mainReference && workspace.mainReference.sessionId) return workspace.mainReference.sessionId;
+            } catch {
+              // Fall through to undefined when the workspace service shape differs.
+            }
+            return undefined;
           },
         }),
       }, HivePanel));

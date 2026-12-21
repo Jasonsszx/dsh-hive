@@ -277,7 +277,7 @@ test('flow actions and flow.confirm go through the HTTP action route, enabling D
           },
         };
       }
-      if (name === 'agents') return { get: (id) => (id === 'main-1' ? fakeAgent : undefined) };
+      if (name === 'agents') return { get: (id) => (id === 'main-1' ? fakeAgent : undefined), list: () => [fakeAgent] };
       if (name === 'sessions') return { async flush() {} };
       if (name === 'sessionController') {
         return {
@@ -334,6 +334,17 @@ test('flow actions and flow.confirm go through the HTTP action route, enabling D
     });
     assert.equal(missingSession.status, 409);
     assert.equal((await missingSession.json()).code, 'SESSION_UNAVAILABLE');
+
+    // Without a sessionId the route falls back to the only live agent.
+    const noSessionId = await post({
+      type: 'flow.confirm',
+      payload: { id: flow.id, prompt: '请用蜂群模式处理这条任务流' },
+      requestId: 'flow-route-4',
+    });
+    assert.equal(noSessionId.status, 200);
+    assert.equal((await noSessionId.json()).value.flow.status, 'hive');
+    assert.equal(calls.setEnabled, 2);
+    assert.equal(calls.prompts, 2);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     dispose();
