@@ -1738,6 +1738,1123 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // ------------------------------------------------------- subagent sessions
+
+    function formatEpoch(ms, timeZone) {
+      if (ms === null || ms === undefined) return '—';
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '—';
+      return formatFull(date.toISOString(), timeZone);
+    }
+
+    function SubagentSessionsSection({ task, snapshot, call, openSession, onSuccess }) {
+      const timeZone = snapshot.workspace.timezone;
+      const [state, setState] = useState({
+        loading: true, error: '', items: [], available: true, message: '', total: 0,
+      });
+      const [activeId, setActiveId] = useState('');
+      const [transcript, setTranscript] = useState({ loading: false, error: '', data: null, id: '' });
+      const [linkBusyId, setLinkBusyId] = useState('');
+      const [linkError, setLinkError] = useState('');
+      const autoPicked = useRef(false);
+      const transcriptSeq = useRef(0);
+      const loadSeq = useRef(0);
+
+      const loadSessions = useCallback(async () => {
+        const seq = loadSeq.current + 1;
+        loadSeq.current = seq;
+        try {
+          const response = await fetch(`${SUBAGENTS_URL}?taskId=${encodeURIComponent(task.id)}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (seq !== loadSeq.current) return;
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '读取子智能体会话失败。');
+          }
+          const value = body.value || {};
+          setState({
+            loading: false,
+            error: '',
+            items: Array.isArray(value.items) ? value.items : [],
+            available: value.available !== false,
+            message: value.message || '',
+            total: value.totalSubagentSessions || 0,
+          });
+        } catch (error) {
+          if (seq !== loadSeq.current) return;
+          setState((previous) => ({
+            ...previous,
+            loading: false,
+            error: error instanceof Error ? error.message : '读取子智能体会话失败。',
+          }));
+        }
+      }, [task.id]);
+
+      useEffect(() => {
+        loadSessions();
+      }, [loadSessions, task.version]);
+
+      useEffect(() => {
+        if (autoPicked.current || state.loading || state.error || !state.available) return;
+        const items = state.items;
+        if (!items.length) return;
+        autoPicked.current = true;
+        const preferred = items.find((item) => item.linked)
+          || items.find((item) => item.matched)
+          || items[0];
+        if (preferred) setActiveId(preferred.id);
+      }, [state]);
+
+      const loadTranscript = useCallback(async (id) => {
+        const seq = transcriptSeq.current + 1;
+        transcriptSeq.current = seq;
+        setTranscript({ loading: true, error: '', data: null, id });
+        try {
+          const response = await fetch(`${SESSION_URL}?id=${encodeURIComponent(id)}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (seq !== transcriptSeq.current) return;
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '读取子智能体会话失败。');
+          }
+          setTranscript({ loading: false, error: '', data: body.value, id });
+        } catch (error) {
+          if (seq !== transcriptSeq.current) return;
+          setTranscript({
+            loading: false,
+            error: error instanceof Error ? error.message : '读取子智能体会话失败。',
+            data: null,
+            id,
+          });
+        }
+      }, []);
+
+      useEffect(() => {
+        if (activeId) loadTranscript(activeId);
+      }, [activeId, loadTranscript]);
+
+      async function toggleLink(item) {
+        if (linkBusyId) return;
+        setLinkBusyId(item.id);
+        setLinkError('');
+        const result = await call(
+          item.linked ? 'task.unlinkSession' : 'task.linkSession',
+          { id: task.id, sessionId: item.id, sessionTitle: item.title, expectedVersion: task.version },
+          uid(),
+        );
+        setLinkBusyId('');
+        if (!result.ok) {
+          setLinkError(result.error || '关联子智能体会话失败，请重试。');
+          return;
+        }
+        onSuccess(item.linked ? '已取消关联子智能体会话。' : '已关联子智能体会话。');
+      }
+
+      function renderMessage(message) {
+        if (message.role === 'tool') {
+          return h(
+            'li',
+            { key: `ev-${message.seq}`, className: 'hive-smsg hive-smsg--tool' },
+            h(
+              'details',
+              { className: 'hive-toolCall' },
+              h(
+                'summary',
+                null,
+                h('span', { className: `hive-toolTag${message.isError ? ' is-error' : ''}` }, message.isError ? '工具 · 失败' : '工具'),
+                h('span', { className: 'hive-toolName' }, message.name),
+                h('time', null, formatEpoch(message.time, timeZone)),
+              ),
+              message.arguments
+                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-toolLabel' }, '调用参数'), h('pre', { className: 'hive-pre hive-toolPre' }, message.arguments))
+                : null,
+              message.result
+                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-toolLabel' }, '返回结果'), h('pre', { className: 'hive-pre hive-toolPre' }, message.result))
+                : null,
+              !message.arguments && !message.result
+                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-muted' }, '没有可显示的调用详情。'))
+                : null,
+            ),
+          );
+        }
+        const isUser = message.role === 'user';
+        return h(
+          'li',
+          { key: `ev-${message.seq}`, className: `hive-smsg ${isUser ? 'hive-smsg--user' : 'hive-smsg--assistant'}` },
+          h(
+            'div',
+            { className: 'hive-smsgHead' },
+            h('span', { className: 'hive-smsgRole' }, isUser ? '用户' : '助手'),
+            h('time', null, formatEpoch(message.time, timeZone)),
+          ),
+          h('p', { className: 'hive-smsgText' }, message.text),
+        );
+      }
+
+      const currentTranscript = transcript.id === activeId ? transcript : { loading: true, error: '', data: null, id: activeId };
+      const items = state.items;
+      const related = items.some((item) => item.linked || item.matched);
+
+      let bodyNode = null;
+      if (state.loading) {
+        bodyNode = h('div', { className: 'hive-subagentLoading' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在读取子智能体会话…');
+      } else if (state.error) {
+        bodyNode = h(
+          'div',
+          { className: 'hive-inlineWarn' },
+          h('span', null, state.error),
+          h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: loadSessions }, '重试'),
+        );
+      } else if (!state.available) {
+        bodyNode = h('div', { className: 'hive-emptyMini' }, state.message || '当前无法读取子智能体会话。');
+      } else if (items.length === 0) {
+        bodyNode = h(
+          'div',
+          { className: 'hive-emptyMini' },
+          '还没有子智能体会话。在 DSH 里通过 subagent 创建子智能体后，它的会话会出现在这里。',
+        );
+      } else {
+        bodyNode = h(
+          Fragment,
+          null,
+          !related
+            ? h(
+                'p',
+                { className: 'hive-subagentNote' },
+                '没有找到与任务编号或标题直接匹配的子智能体会话，下面显示本机最近的子智能体会话；你可以手动关联到当前任务。',
+              )
+            : null,
+          h(
+            'div',
+            { className: 'hive-sessionList' },
+            items.map((item) =>
+              h(
+                'div',
+                {
+                  key: item.id,
+                  className: `hive-sessionItem${item.id === activeId ? ' is-active' : ''}${item.linked ? ' is-linked' : ''}`,
+                },
+                h(
+                  'div',
+                  { className: 'hive-sessionMain' },
+                  h(
+                    'div',
+                    { className: 'hive-sessionTitleRow' },
+                    h('span', { className: 'hive-sessionGlyph', 'aria-hidden': 'true' }, '◈'),
+                    h('strong', { className: 'hive-sessionName' }, item.title),
+                    item.linked ? h('span', { className: 'hive-badge hive-badge--linked' }, '已关联') : null,
+                    item.matched ? h('span', { className: 'hive-badge hive-badge--matched' }, '匹配任务') : null,
+                    item.live ? h('span', { className: 'hive-badge' }, '运行中') : null,
+                  ),
+                  h(
+                    'div',
+                    { className: 'hive-sessionMeta' },
+                    h('span', null, '子智能体'),
+                    ' · ',
+                    formatEpoch(item.createdAt, timeZone),
+                    ' · ',
+                    h('span', { className: 'hive-mono', title: item.id }, `${String(item.id).slice(0, 8)}…`),
+                    item.cwd ? ` · ${item.cwd}` : '',
+                  ),
+                  item.summary ? h('p', { className: 'hive-sessionSummary' }, item.summary) : null,
+                ),
+                h(
+                  'div',
+                  { className: 'hive-sessionActions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'hive-btn hive-btn--sm',
+                      'aria-expanded': item.id === activeId ? 'true' : 'false',
+                      onClick: () => setActiveId((current) => (current === item.id ? '' : item.id)),
+                    },
+                    item.id === activeId ? '收起会话' : '查看会话',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `hive-btn hive-btn--sm${item.linked ? ' hive-btn--dangerText' : ''}`,
+                      disabled: Boolean(linkBusyId),
+                      onClick: () => toggleLink(item),
+                    },
+                    linkBusyId === item.id ? '处理中…' : item.linked ? '取消关联' : '关联到任务',
+                  ),
+                  openSession
+                    ? h(
+                        'button',
+                        { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => openSession(item.id) },
+                        '在 DSH 打开',
+                      )
+                    : null,
+                ),
+              ),
+            ),
+          ),
+          linkError ? h('div', { className: 'hive-actionError', role: 'alert' }, linkError) : null,
+          activeId
+            ? currentTranscript.loading
+              ? h('div', { className: 'hive-subagentLoading' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载会话内容…')
+              : currentTranscript.error
+                ? h(
+                    'div',
+                    { className: 'hive-inlineWarn' },
+                    h('span', null, currentTranscript.error),
+                    h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => loadTranscript(activeId) }, '重试'),
+                  )
+                : currentTranscript.data
+                  ? h(
+                      'div',
+                      { className: 'hive-transcript', role: 'region', 'aria-label': `子智能体会话：${currentTranscript.data.title}` },
+                      h(
+                        'div',
+                        { className: 'hive-transcriptHead' },
+                        h(
+                          'div',
+                          { className: 'hive-transcriptHeading' },
+                          h('strong', null, currentTranscript.data.title),
+                          h('span', { className: 'hive-transcriptMeta' }, `子智能体会话 · ${String(currentTranscript.data.id).slice(0, 8)}…`),
+                        ),
+                        h(
+                          'div',
+                          { className: 'hive-transcriptActions' },
+                          h(
+                            'button',
+                            { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => loadTranscript(activeId) },
+                            '刷新会话',
+                          ),
+                          openSession
+                            ? h(
+                                'button',
+                                { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => openSession(currentTranscript.data.id) },
+                                '在 DSH 打开',
+                              )
+                            : null,
+                        ),
+                      ),
+                      currentTranscript.data.messages.length === 0
+                        ? h('div', { className: 'hive-emptyMini' }, '这个子智能体会话还没有可显示的用户或助手消息。')
+                        : h('ol', { className: 'hive-sessionMsgs' }, currentTranscript.data.messages.map(renderMessage)),
+                      currentTranscript.data.truncated
+                        ? h(
+                            'div',
+                            { className: 'hive-transcriptFoot' },
+                            `共 ${currentTranscript.data.totalEntries} 条记录，仅显示 ${currentTranscript.data.shownEntries} 条。`,
+                          )
+                        : null,
+                    )
+                  : null
+            : null,
+        );
+      }
+
+      return h(
+        'section',
+        { className: 'hive-subagentSection', 'aria-label': '子智能体会话' },
+        h(
+          'div',
+          { className: 'hive-subagentHead' },
+          h('h3', { className: 'hive-subagentTitle' }, '子智能体会话'),
+          h(
+            'div',
+            { className: 'hive-subagentHeadRight' },
+            h('span', { className: 'hive-subagentHint' }, state.loading ? '读取中…' : '来自 DSH 真实子智能体'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--ghost hive-btn--sm', onClick: loadSessions, disabled: state.loading }, '刷新'),
+          ),
+        ),
+        bodyNode,
+      );
+    }
+
+    // ------------------------------------------------------------ task detail
+
+    function TaskDetailDialog({ taskId, snapshot, call, onClose, notify, openSession }) {
+      const [detail, setDetail] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [loadError, setLoadError] = useState('');
+      const [eventLimit, setEventLimit] = useState(50);
+      const [note, setNote] = useState('');
+      const [deliverable, setDeliverable] = useState('');
+      const [claimAgentId, setClaimAgentId] = useState('');
+      const [actionError, setActionError] = useState('');
+      const [successNote, setSuccessNote] = useState('');
+      const [pendingAction, setPendingAction] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [releaseOpen, setReleaseOpen] = useState(false);
+      const [releaseReason, setReleaseReason] = useState('');
+      const loadSeq = useRef(0);
+      const lastAttemptRef = useRef(null);
+      const timeZone = snapshot.workspace.timezone;
+      const agents = snapshot.agents;
+      const activeAgents = agents.filter((agent) => !agent.deleted);
+      const agentMap = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
+
+      const loadDetail = useCallback(async () => {
+        const seq = loadSeq.current + 1;
+        loadSeq.current = seq;
+        try {
+          const response = await fetch(`${TASK_URL}?id=${encodeURIComponent(taskId)}&limit=${eventLimit}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (seq !== loadSeq.current) return;
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '加载任务详情失败。');
+          }
+          setDetail(body.value);
+          setLoadError('');
+        } catch (error) {
+          if (seq !== loadSeq.current) return;
+          setLoadError(error instanceof Error ? error.message : '加载任务详情失败。');
+        } finally {
+          if (seq === loadSeq.current) setLoading(false);
+        }
+      }, [taskId, eventLimit]);
+
+      useEffect(() => {
+        loadDetail();
+      }, [loadDetail, snapshot.revision]);
+
+      const status = detail?.task.status;
+      useEffect(() => {
+        setNote('');
+        setDeliverable('');
+        setActionError('');
+        setReleaseOpen(false);
+        setReleaseReason('');
+        setClaimAgentId('');
+      }, [status]);
+
+      useEffect(() => {
+        if (!successNote) return undefined;
+        const timer = setTimeout(() => setSuccessNote(''), 4500);
+        return () => clearTimeout(timer);
+      }, [successNote]);
+
+      async function sendAction(type, payload, successMessage) {
+        if (busy || !detail) return false;
+        const task = detail.task;
+        const fullPayload = { ...payload, id: task.id, expectedVersion: task.version };
+        const key = `${type}|${JSON.stringify(fullPayload)}`;
+        const last = lastAttemptRef.current;
+        const requestId = last && last.key === key && last.uncertain ? last.requestId : uid();
+        lastAttemptRef.current = { key, requestId, uncertain: false };
+        setBusy(true);
+        setPendingAction(type);
+        setActionError('');
+        setSuccessNote('');
+        const result = await call(type, fullPayload, requestId);
+        setBusy(false);
+        setPendingAction('');
+        if (!result.ok) {
+          lastAttemptRef.current.uncertain = result.code === 'NETWORK';
+          setActionError(result.error || '操作失败，请重试。');
+          return false;
+        }
+        lastAttemptRef.current = null;
+        if (result.value && result.value.task) {
+          setDetail((previous) => (previous ? { ...previous, task: result.value.task } : previous));
+        }
+        setNote('');
+        setDeliverable('');
+        setReleaseOpen(false);
+        setReleaseReason('');
+        setSuccessNote(successMessage);
+        return true;
+      }
+
+      async function claim() {
+        if (!claimAgentId) {
+          setActionError('请先选择一个 Agent 身份。');
+          return;
+        }
+        const agent = agentMap.get(claimAgentId);
+        const ok = await sendAction('task.claim', { agentId: claimAgentId }, `${agent ? agent.name : 'Agent'} 已认领任务。`);
+        if (ok) setClaimAgentId('');
+      }
+
+      async function appendRecord() {
+        if (!detail) return;
+        const text = note.trim();
+        if (!text) {
+          setActionError('请填写执行记录。');
+          return;
+        }
+        await sendAction('task.append', { agentId: detail.task.claimedBy, text }, '已追加执行记录。');
+      }
+
+      async function submitResult() {
+        if (!detail) return;
+        const text = deliverable.trim();
+        if (!text) {
+          setActionError('请填写交付成果。');
+          return;
+        }
+        await sendAction('task.submit', { agentId: detail.task.claimedBy, text }, '已提交，等待管理员验收。');
+      }
+
+      async function acceptTask() {
+        if (!detail) return;
+        const comment = note.trim();
+        if (!comment) {
+          setActionError('请填写验收意见。');
+          return;
+        }
+        await sendAction('task.accept', { comment }, '已验收通过。');
+      }
+
+      async function returnTask() {
+        if (!detail) return;
+        const reason = note.trim();
+        if (!reason) {
+          setActionError('请填写退回原因。');
+          return;
+        }
+        await sendAction('task.return', { reason }, '已退回，任务回到执行中。');
+      }
+
+      async function heartbeat() {
+        if (!detail) return;
+        await sendAction('task.heartbeat', { agentId: detail.task.claimedBy }, '已刷新心跳。');
+      }
+
+      async function releaseTask() {
+        if (!detail) return;
+        const reason = releaseReason.trim();
+        if (!reason) {
+          setActionError('请填写释放原因。');
+          return;
+        }
+        await sendAction('task.release', { reason }, '已释放任务，回到待认领。');
+      }
+
+      if (!detail) {
+        return h(
+          Dialog,
+          { title: taskId, onClose, wide: true },
+          loading
+            ? h('div', { className: 'hive-loadingBody' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载任务详情…')
+            : h(
+                'div',
+                { className: 'hive-emptyState' },
+                h('p', null, loadError || '加载任务详情失败。'),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'hive-btn hive-btn--primary',
+                    onClick: () => {
+                      setLoading(true);
+                      loadDetail();
+                    },
+                  },
+                  '重试',
+                ),
+              ),
+        );
+      }
+
+      const task = detail.task;
+      const statusIndex = STATUSES.indexOf(task.status);
+      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+      const lost = isLost(task, snapshot);
+      const claimedName = task.claimedBy
+        ? `${agent?.name || task.snapshot?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`
+        : '暂无认领';
+      const claimAgent = claimAgentId ? agentMap.get(claimAgentId) : null;
+      const errorNode = actionError ? h(ActionError, { message: actionError }) : null;
+      const timeRows = [
+        ['登记时间', task.createdAt],
+        ['认领时间', task.claimedAt],
+        ['完成时间', task.submittedAt],
+        ['验收完成时间', task.acceptedAt],
+      ];
+
+      let actionBox = null;
+      if (task.status === 'pending') {
+        actionBox = h(
+          'div',
+          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
+          h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-claim-agent' }, '模拟 Agent 自主认领'),
+          h(
+            'select',
+            {
+              id: 'hive-claim-agent',
+              className: 'hive-select hive-selectBlock',
+              value: claimAgentId,
+              disabled: busy,
+              onChange: (event) => {
+                setClaimAgentId(event.target.value);
+                setActionError('');
+              },
+            },
+            h('option', { value: '' }, '选择认领身份'),
+            activeAgents.map((item) => h('option', { key: item.id, value: item.id }, `${item.name} · ${item.role}`)),
+          ),
+          h(
+            'div',
+            { className: 'hive-actionRow' },
+            h(
+              'button',
+              { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: claim },
+              pendingAction === 'task.claim' ? '认领中…' : '确认认领',
+            ),
+            h('span', { className: 'hive-actionHint' }, claimAgent ? `将记录 ${claimAgent.name} 当前的提示词与能力快照。` : '身份选择用于本地演示。'),
+          ),
+          errorNode,
+        );
+      } else if (task.status === 'working') {
+        actionBox = h(
+          'div',
+          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
+          h(
+            'section',
+            { className: 'hive-actionSection' },
+            h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-note' }, '追加执行记录'),
+            h('p', { className: 'hive-actionHint' }, '记录一条进展或补充说明；不会改变任务状态，也不会送验。'),
+            h('textarea', {
+              id: 'hive-task-note',
+              className: 'hive-textarea',
+              rows: 2,
+              value: note,
+              placeholder: '记录一条进展或补充说明…',
+              onChange: (event) => {
+                setNote(event.target.value);
+                setActionError('');
+              },
+            }),
+            h(
+              'div',
+              { className: 'hive-actionRow' },
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn', disabled: busy, onClick: appendRecord },
+                pendingAction === 'task.append' ? '追加中…' : '追加记录',
+              ),
+              h('span', { className: 'hive-spacer' }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--ghost hive-btn--sm',
+                  disabled: busy,
+                  title: '更新最近心跳时间',
+                  onClick: heartbeat,
+                },
+                pendingAction === 'task.heartbeat' ? '刷新中…' : '刷新心跳',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--dangerText hive-btn--sm',
+                  disabled: busy,
+                  onClick: () => {
+                    setReleaseOpen((value) => !value);
+                    setActionError('');
+                  },
+                },
+                '释放任务',
+              ),
+            ),
+          ),
+          h(
+            'section',
+            { className: 'hive-actionSection hive-deliverableSection' },
+            h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-deliverable' }, '交付成果'),
+            h('p', { className: 'hive-actionHint' }, '提交后任务进入「待验收」，由管理员验收。'),
+            h('textarea', {
+              id: 'hive-task-deliverable',
+              className: 'hive-textarea',
+              rows: 3,
+              value: deliverable,
+              placeholder: '填写要提交给管理员验收的成果…',
+              onChange: (event) => {
+                setDeliverable(event.target.value);
+                setActionError('');
+              },
+            }),
+            h(
+              'div',
+              { className: 'hive-actionRow' },
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: submitResult },
+                pendingAction === 'task.submit' ? '提交中…' : '提交成果并送验',
+              ),
+            ),
+          ),
+          errorNode,
+          releaseOpen
+            ? h(
+                'div',
+                { className: 'hive-releaseBox' },
+                h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-release-reason' }, '释放原因（必填）'),
+                h('textarea', {
+                  id: 'hive-release-reason',
+                  className: 'hive-textarea',
+                  rows: 2,
+                  value: releaseReason,
+                  placeholder: '例如：心跳超时，已与负责人确认可重新认领。',
+                  onChange: (event) => {
+                    setReleaseReason(event.target.value);
+                    setActionError('');
+                  },
+                }),
+                h(
+                  'div',
+                  { className: 'hive-actionRow' },
+                  h('button', { type: 'button', className: 'hive-btn hive-btn--danger', disabled: busy, onClick: releaseTask }, pendingAction === 'task.release' ? '释放中…' : '确认释放'),
+                  h('button', { type: 'button', className: 'hive-btn', disabled: busy, onClick: () => setReleaseOpen(false) }, '取消'),
+                  h('span', { className: 'hive-actionHint' }, '旧轮次记录保留，任务回到待认领。'),
+                ),
+              )
+            : null,
+        );
+      } else if (task.status === 'review') {
+        actionBox = h(
+          'div',
+          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
+          h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-note' }, '验收意见'),
+          h('textarea', {
+            id: 'hive-task-note',
+            className: 'hive-textarea',
+            rows: 3,
+            value: note,
+            placeholder: '填写验收意见，或说明需要修改的原因…',
+            onChange: (event) => {
+              setNote(event.target.value);
+              setActionError('');
+            },
+          }),
+          errorNode,
+          h(
+            'div',
+            { className: 'hive-actionRow' },
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: acceptTask }, pendingAction === 'task.accept' ? '验收中…' : '验收通过'),
+            h('button', { type: 'button', className: 'hive-btn', disabled: busy, onClick: returnTask }, pendingAction === 'task.return' ? '退回中…' : '退回修改'),
+          ),
+        );
+      }
+
+      const eventNodes = [];
+      let previousRound = null;
+      for (const event of detail.events) {
+        if (event.round !== previousRound) {
+          eventNodes.push(
+            h('div', { className: 'hive-roundLabel', key: `round-${event.seq}` }, event.round === 0 ? '登记' : `第 ${event.round} 轮`),
+          );
+          previousRound = event.round;
+        }
+        const submissionNo = event.meta && event.meta.submissionNo;
+        let eventTitle = event.title;
+        if (event.kind === 'task.submitted' && submissionNo) {
+          eventTitle = `${event.title} · 第 ${submissionNo} 版`;
+        } else if (event.kind === 'task.accepted' && submissionNo) {
+          eventTitle = `${event.title} · 通过第 ${submissionNo} 版`;
+        }
+        eventNodes.push(
+          h(
+            'article',
+            { className: 'hive-event', key: event.id },
+            h(
+              'div',
+              { className: 'hive-eventHead' },
+              h('b', null, eventTitle),
+              h('time', { dateTime: event.ts }, formatFull(event.ts, timeZone)),
+            ),
+            h('p', { className: 'hive-pre' }, event.text),
+          ),
+        );
+      }
+
+      return h(
+        Dialog,
+        { title: `${task.id} · ${STATUS_LABEL[task.status]}`, onClose, wide: true },
+        loadError
+          ? h(
+              'div',
+              { className: 'hive-inlineWarn', role: 'status' },
+              h('span', null, `刷新详情失败：${loadError}`),
+              h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: loadDetail }, '重试'),
+            )
+          : null,
+        successNote
+          ? h('div', { className: 'hive-successNote', role: 'status', 'aria-live': 'polite' }, successNote)
+          : null,
+        h(
+          'div',
+          { className: 'hive-detailTop' },
+          h('h3', { className: 'hive-detailTitle' }, task.title),
+          h(
+            'div',
+            { className: 'hive-detailBadges' },
+            h(
+              'span',
+              { className: 'hive-statusPill', style: { '--hive-status-color': STATUS_COLOR[statusIndex] } },
+              h(StatusIcon, { index: statusIndex }),
+              STATUS_LABEL[task.status],
+            ),
+            h(PriorityBadge, { priority: task.priority }),
+          ),
+        ),
+        h('p', { className: 'hive-detailDesc hive-pre' }, task.description),
+        h(
+          'div',
+          { className: 'hive-metaGrid' },
+          h('div', { className: 'hive-metaRow' }, h('span', { className: 'hive-metaLabel' }, '分类'), h('span', null, task.category)),
+          h('div', { className: 'hive-metaRow' }, h('span', { className: 'hive-metaLabel' }, '认领 Agent'), h('span', null, claimedName)),
+          timeRows.map(([label, value]) =>
+            h(
+              'div',
+              { className: 'hive-metaRow', key: label },
+              h('span', { className: 'hive-metaLabel' }, label),
+              h('time', { className: value ? 'hive-timeValue' : 'hive-timeValue hive-timeEmpty', dateTime: value || undefined }, value ? formatFull(value, timeZone) : '—'),
+            ),
+          ),
+          task.status === 'working'
+            ? h(
+                'div',
+                { className: 'hive-metaRow' },
+                h('span', { className: 'hive-metaLabel' }, '最近心跳'),
+                h('time', { className: 'hive-timeValue', dateTime: task.heartbeatAt || undefined }, task.heartbeatAt ? formatFull(task.heartbeatAt, timeZone) : '—'),
+              )
+            : null,
+        ),
+        lost
+          ? h(
+              'div',
+              { className: 'hive-lostNote', role: 'status' },
+              h('strong', null, '失联'),
+              h('span', null, ' 已超过 5 分钟没有心跳。管理员可核对情况后填写原因释放任务。'),
+            )
+          : null,
+        h(SubagentSessionsSection, {
+          task,
+          snapshot,
+          call,
+          openSession,
+          onSuccess: setSuccessNote,
+        }),
+        task.submission
+          ? h(
+              'section',
+              { className: 'hive-submission' },
+              h(
+                'div',
+                { className: 'hive-submissionHead' },
+                h('b', null, `最近一次提交 · 第 ${task.submission.no} 版`),
+                h('time', null, formatFull(task.submission.ts, timeZone)),
+              ),
+              h('p', { className: 'hive-pre' }, task.submission.text),
+            )
+          : null,
+        actionBox,
+        task.status === 'accepted'
+          ? h('p', { className: 'hive-readonly' }, '任务已验收，只读。')
+          : null,
+        task.claimedBy
+          ? h(
+              'details',
+              { className: 'hive-details' },
+              h('summary', null, '认领时的 Agent 配置'),
+              h(
+                'pre',
+                { className: 'hive-pre hive-snapshotPre' },
+                task.snapshot ? snapshotText(task.snapshot) : '旧版任务未记录能力配置，原提示词见认领事件。',
+              ),
+            )
+          : null,
+        h('h3', { className: 'hive-sectionTitle' }, `完整上下文 · ${detail.totalEvents} 条`),
+        detail.events.length > 0
+          ? h('div', { className: 'hive-timeline' }, eventNodes)
+          : h('p', { className: 'hive-muted' }, '暂无事件。'),
+        detail.events.length < detail.totalEvents
+          ? h(
+              'div',
+              { className: 'hive-moreRow' },
+              h('span', null, `已显示 ${detail.events.length} / ${detail.totalEvents} 条`),
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => setEventLimit((value) => value + 50) },
+                '加载更多',
+              ),
+            )
+          : null,
+      );
+    }
+
+    // -------------------------------------------------------------- reset demo
+
+    function ResetDialog({ call, onClose, notify }) {
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const requestIdRef = useRef(null);
+      async function confirm() {
+        if (busy) return;
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const result = await call('demo.reset', {}, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '重置失败，请重试。');
+          return;
+        }
+        notify('演示数据已重置。');
+        onClose();
+      }
+      return h(
+        Dialog,
+        {
+          title: '重置演示数据',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--danger', onClick: confirm, disabled: busy }, busy ? '重置中…' : '确认重置'),
+          ),
+        },
+        h(FormError, { message: error }),
+        h('p', { className: 'hive-resetText' }, '将用 11 项示例任务和 5 位示例 Agent 覆盖当前工作区的全部数据，包括你登记的任务、Agent 配置和验收记录。此操作无法撤销。'),
+      );
+    }
+
+    // ------------------------------------------------------- board components
+
+    function TaskCard({ task, snapshot, agentMap, onOpen }) {
+      const statusIndex = STATUSES.indexOf(task.status);
+      const stageLabels = ['登记', '认领', '完成', '验收'];
+      const stageTimes = [task.createdAt, task.claimedAt, task.submittedAt, task.acceptedAt];
+      const stageTime = stageTimes[statusIndex];
+      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+      const lost = isLost(task, snapshot);
+      const timeZone = snapshot.workspace.timezone;
+      const agentName = task.claimedBy
+        ? `${agent?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`
+        : null;
+      return h(
+        'article',
+        {
+          className: 'hive-card',
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': `任务 ${task.id} ${task.title}，${STATUS_LABEL[task.status]}，优先级 ${PRIORITY_LABEL[task.priority]}`,
+          onClick: () => onOpen(task.id),
+          onKeyDown: (event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onOpen(task.id);
+            }
+          },
+        },
+        h(
+          'div',
+          { className: 'hive-cardTop' },
+          h('span', { className: 'hive-id' }, task.id, h('span', null, task.category)),
+          h(PriorityBadge, { priority: task.priority }),
+        ),
+        h('h3', null, task.title),
+        h(
+          'div',
+          { className: 'hive-cardFoot' },
+          agentName ? h('span', { className: 'hive-who' }, agentName) : h('span', { className: 'hive-claimHint' }, '＋ 认领'),
+          lost ? h('span', { className: 'hive-lostPill' }, '失联') : null,
+          h('span', { className: 'hive-spacer' }),
+          h(
+            'time',
+            { className: 'hive-cardTime', title: formatFull(stageTime, timeZone) },
+            `${stageLabels[statusIndex]} ${formatClock(stageTime, timeZone)}`,
+          ),
+        ),
+      );
+    }
+
+    function BoardView({ tasks, snapshot, agentMap, onOpen }) {
+      return h(
+        'div',
+        { className: 'hive-board', role: 'list', 'aria-label': '任务看板' },
+        STATUSES.map((status, index) => {
+          const items = tasks.filter((task) => task.status === status);
+          return h(
+            'section',
+            { className: 'hive-col', key: status },
+            h(
+              'div',
+              { className: 'hive-colHead' },
+              h(StatusIcon, { index }),
+              h('span', null, STATUS_LABEL[status]),
+              h('span', { className: 'hive-count' }, items.length),
+            ),
+            items.length > 0
+              ? h(
+                  'div',
+                  { className: 'hive-stack' },
+                  items.map((task) => h(TaskCard, { key: task.id, task, snapshot, agentMap, onOpen })),
+                )
+              : h('div', { className: 'hive-colEmpty' }, '暂无任务'),
+          );
+        }),
+      );
+    }
+
+    function ListTable({ tasks, snapshot, agentMap, onOpen }) {
+      const timeZone = snapshot.workspace.timezone;
+      const columns = ['任务', '状态', '认领 Agent', '登记时间', '认领时间', '完成时间', '验收完成时间'];
+      return h(
+        'div',
+        { className: 'hive-tableWrap' },
+        h(
+          'table',
+          { className: 'hive-table' },
+          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: column, scope: 'col' }, column)))),
+          h(
+            'tbody',
+            null,
+            tasks.map((task) => {
+              const index = STATUSES.indexOf(task.status);
+              const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+              const times = [task.createdAt, task.claimedAt, task.submittedAt, task.acceptedAt];
+              return h(
+                'tr',
+                {
+                  key: task.id,
+                  onClick: () => onOpen(task.id),
+                },
+                h(
+                  'td',
+                  { className: 'hive-taskCell' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'hive-taskLink',
+                      onClick: (event) => {
+                        event.stopPropagation();
+                        onOpen(task.id);
+                      },
+                    },
+                    h('span', { className: 'hive-mono' }, task.id),
+                    h('span', { className: 'hive-taskTitle' }, task.title),
+                  ),
+                ),
+                h(
+                  'td',
+                  null,
+                  h(
+                    'span',
+                    { className: 'hive-statusText' },
+                    h('span', { className: 'hive-sdot', style: { background: STATUS_COLOR[index] }, 'aria-hidden': 'true' }),
+                    STATUS_LABEL[task.status],
+                  ),
+                ),
+                h(
+                  'td',
+                  null,
+                  task.claimedBy
+                    ? h('span', { className: 'hive-who' }, `${agent?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`)
+                    : h('span', { className: 'hive-muted' }, '暂无认领'),
+                ),
+                times.map((value, timeIndex) =>
+                  h(
+                    'td',
+                    { key: timeIndex, className: value ? 'hive-timeCell' : 'hive-timeCell hive-timeEmpty' },
+                    value ? formatFull(value, timeZone) : '—',
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      );
+    }
+
+    function Overview({ snapshot, statusFilter, onStatus, onAgents }) {
+      const stats = snapshot.stats;
+      const entries = [
+        { label: '待认领', value: stats.pending, click: () => onStatus('0') },
+        { label: '执行中', value: stats.working, click: () => onStatus('1') },
+        { label: '待验收', value: stats.review, click: () => onStatus('2') },
+        { label: '蜂群成员', value: stats.activeAgents, click: onAgents },
+      ];
+      return h(
+        'section',
+        { className: 'hive-overview', 'aria-label': '验收进度与概览' },
+        h(Wave),
+        h(
+          'div',
+          { className: 'hive-progressBox' },
+          h('div', { className: 'hive-eyeline' }, '整体验收进度'),
+          h(
+            'div',
+            { className: 'hive-number' },
+            String(stats.acceptedPct),
+            h('span', null, '%'),
+            h('small', null, `${stats.accepted} / ${stats.total} 项已验收`),
+          ),
+          h(
+            'div',
+            {
+              className: 'hive-meter',
+              role: 'progressbar',
+              'aria-valuemin': 0,
+              'aria-valuemax': 100,
+              'aria-valuenow': stats.acceptedPct,
+              'aria-label': '整体验收进度',
+            },
+            h('i', { style: { width: `${stats.acceptedPct}%` } }),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-metrics' },
+          entries.map((entry, index) =>
+            h(
+              'button',
+              {
+                key: entry.label,
+                type: 'button',
+                className: 'hive-metric',
+                'aria-pressed': index < 3 ? String(statusFilter === String(index)) : undefined,
+                onClick: entry.click,
+              },
+              h('span', { className: 'hive-metricLabel' }, entry.label, ' ', h('em', { 'aria-hidden': 'true' }, '↗')),
+              h('b', null, entry.value),
+            ),
+          ),
+        ),
+      );
+    }
+
+﻿    // ------------------------------------------------------------ expert center
+
     function EmptyState({ icon, title, description, children }) {
       return h(
         'div',
