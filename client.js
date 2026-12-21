@@ -689,7 +689,8 @@ window.__ModuleLoader__.load({
           setFieldErrors(fields);
           setError('请检查标出的字段后再保存。');
           if (fields.prompt) setSection('prompt');
-          else if (fields.knowledge || fields.canDo || fields.whenToUse) setSection('abilities');
+          else if (fields.knowledge) setSection('knowledge');
+          else if (fields.canDo || fields.whenToUse) setSection('basic');
           else if (fields.methodology) setSection('profile');
           else setSection('basic');
           focusFieldForError(fields, EXPERT_FIELD_IDS);
@@ -769,9 +770,10 @@ window.__ModuleLoader__.load({
 
       const tabs = [
         { key: 'basic', label: '基本信息' },
-        { key: 'profile', label: '人设与方法' },
-        { key: 'abilities', label: '能力与知识库' },
         { key: 'prompt', label: '系统提示词' },
+        { key: 'profile', label: '人设与方法' },
+        { key: 'abilities', label: 'Skills & MCPs' },
+        { key: 'knowledge', label: '知识库' },
       ];
 
       const footer = confirmDelete
@@ -1008,6 +1010,12 @@ window.__ModuleLoader__.load({
             h(FieldError, { message: fieldErrors[group.key] }),
           ),
         ),
+
+      );
+
+      const knowledgeSection = h(
+        Fragment,
+        null,
         h(
           'section',
           { className: 'hive-capGroup' },
@@ -1141,9 +1149,10 @@ window.__ModuleLoader__.load({
             ),
           ),
           section === 'basic' ? basicSection : null,
+          section === 'prompt' ? promptSection : null,
           section === 'profile' ? profileSection : null,
           section === 'abilities' ? abilitiesSection : null,
-          section === 'prompt' ? promptSection : null,
+          section === 'knowledge' ? knowledgeSection : null,
         ),
       );
     }
