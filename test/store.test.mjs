@@ -597,3 +597,23 @@ test('预置模板带有新字段，示例 Agent 也能通过创建获得这些�
     t.close();
   }
 });;
+
+test('template.save 保存自定义系统提示词模板并可套用', () => {
+  const t = setup();
+  try {
+    const saved = t.store.applyAction('template.save', { name: '  我的模板  ', prompt: '  你是我的模板。  ' }, 'tpl-1');
+    assert.equal(saved.name, '我的模板');
+    assert.equal(saved.prompt, '你是我的模板。');
+    const snap = t.store.snapshot();
+    assert.equal(snap.catalogs.templates['我的模板'], '你是我的模板。');
+    assert.equal(snap.catalogs.templates['数据分析'], '你是数据分析 Agent。先核对数据来源和统计口径，再计算指标。交付时列出样本量、结论与局限，缺失数据不得推测。');
+    // persisted across restart
+    const reopened = new HiveStore({ dataDir: t.dir, now: () => new Date(t.clock.now) });
+    assert.equal(reopened.snapshot().catalogs.templates['我的模板'], '你是我的模板。');
+    throwsHive(() => t.store.applyAction('template.save', { name: '  ', prompt: 'x' }), 'VALIDATION');
+    throwsHive(() => t.store.applyAction('template.save', { name: 'x', prompt: '' }), 'VALIDATION');
+    throwsHive(() => t.store.applyAction('template.save', { name: 'x'.repeat(41), prompt: 'x' }), 'VALIDATION');
+  } finally {
+    t.close();
+  }
+});

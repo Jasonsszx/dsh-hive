@@ -623,6 +623,7 @@ window.__ModuleLoader__.load({
       const [errorTaskIds, setErrorTaskIds] = useState(null);
       const [confirmDelete, setConfirmDelete] = useState(false);
       const [section, setSection] = useState('basic');
+      const [templateDialog, setTemplateDialog] = useState(false);
       const versionRef = useRef(stored ? stored.version : null);
       const requestIdRef = useRef(null);
       const deleteRequestIdRef = useRef(null);
@@ -992,7 +993,32 @@ window.__ModuleLoader__.load({
           }),
           h(FieldError, { id: 'hive-agent-prompt-error', message: fieldErrors.prompt }),
         ),
-        h('p', { className: 'hive-formNote' }, '仅勾选的能力可用。保存后生成新版本，对新认领的任务生效；执行中的任务沿用原快照。'),
+        h(
+          'div',
+          { className: 'hive-promptFoot' },
+          h('p', { className: 'hive-formNote' }, '仅勾选的能力可用。保存后生成新版本，对新认领的任务生效；执行中的任务沿用原快照。'),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'hive-btn hive-btn--sm',
+              onClick: () => setTemplateDialog(true),
+              disabled: !form.prompt.trim(),
+            },
+            '保存为模板',
+          ),
+        ),
+        templateDialog
+          ? h(SaveTemplateDialog, {
+              prompt: form.prompt,
+              templates,
+              onClose: () => setTemplateDialog(false),
+              onSaved: (name) => {
+                setTemplateDialog(false);
+                notify(`已保存为模板「${name}」`);
+              },
+            })
+          : null,
       );
 
       return h(
@@ -1051,6 +1077,71 @@ window.__ModuleLoader__.load({
           section === 'prompt' ? promptSection : null,
           section === 'abilities' ? abilitiesSection : null,
           section === 'knowledge' ? knowledgeSection : null,
+        ),
+      );
+    }
+
+    function SaveTemplateDialog({ prompt, templates, onClose, onSaved }) {
+      const [name, setName] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      async function save() {
+        const clean = name.trim();
+        if (!clean) { setError('请输入模板名称。'); return; }
+        if (clean.length > 40) { setError('模板名称不能超过 40 个字。'); return; }
+        if (Object.prototype.hasOwnProperty.call(templates, clean)) { setError('已有同名模板，请换一个名称。'); return; }
+        setBusy(true);
+        try {
+          const response = await fetch(ACTION_URL, {
+            method: 'POST',
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json', 'content-type': 'application/json', 'x-dsh-hive-request': '1' },
+            body: JSON.stringify({ type: 'template.save', payload: { name: clean, prompt }, requestId: uid() }),
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '保存失败，请重试。');
+          }
+          onSaved(clean);
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : '保存失败，请重试。');
+        } finally {
+          setBusy(false);
+        }
+      }
+      return h(
+        Dialog,
+        {
+          title: '保存为系统提示词模板',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: save, disabled: busy || !name.trim() }, busy ? '保存中…' : '保存'),
+          ),
+        },
+        h(
+          'div',
+          { className: 'hive-form' },
+          error ? h(FormError, { message: error }) : null,
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-template-name' }, '模板名称'),
+            h('input', {
+              id: 'hive-template-name',
+              className: 'hive-input',
+              value: name,
+              maxLength: 40,
+              autoFocus: true,
+              placeholder: '例如：数据分析通用',
+              onChange: (event) => { setName(event.target.value); setError(''); },
+            }),
+          ),
+          h('p', { className: 'hive-formNote' }, '保存后可在「预设系统提示词」下拉框中快速套用。'),
         ),
       );
     }
@@ -3482,6 +3573,8 @@ window.__ModuleLoader__.load({
     .hive-resetText { color: var(--hive-text); font-size: 13.5px; line-height: 1.8; }
 
     /* agent form */
+    .hive-promptFoot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .hive-promptFoot .hive-formNote { flex: 1; }
     .hive-presetRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 2px; }
     .hive-presetSelect { max-width: 230px; font-size: 12.5px; min-height: 32px; height: 32px; }
     .hive-promptBox { min-height: 128px; }
