@@ -4323,10 +4323,10 @@ window.__ModuleLoader__.load({
       transition: background .12s ease, border-color .12s ease, color .12s ease;
     }
     .hive-btn:hover:not(:disabled) { border-color: var(--hive-ink); color: var(--hive-ink-lit); background: color-mix(in srgb, var(--hive-ink) 6%, var(--hive-surface)); }
-    .hive-btn--primary { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 600; padding: 0 17px; }
-    .hive-btn--primary:hover:not(:disabled) { background: var(--hive-ink-strong); border-color: var(--hive-ink-strong); color: #fff; }
+    .hive-btn--primary { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff !important; font-weight: 600; padding: 0 17px; }
+    .hive-btn.hive-btn--primary:hover:not(:disabled) { background: var(--hive-ink-strong); border-color: var(--hive-ink-strong); color: #fff; }
     .hive-btn--softGreen { background: color-mix(in srgb, var(--hive-ink) 14%, var(--hive-surface)); border-color: color-mix(in srgb, var(--hive-ink) 34%, var(--hive-line)); color: var(--hive-ink-lit); font-weight: 600; }
-    .hive-btn--softGreen:hover:not(:disabled) { background: color-mix(in srgb, var(--hive-ink) 22%, var(--hive-surface)); border-color: var(--hive-ink); color: var(--hive-ink-strong); }
+    .hive-btn.hive-btn--softGreen:hover:not(:disabled) { background: color-mix(in srgb, var(--hive-ink) 22%, var(--hive-surface)); border-color: var(--hive-ink); color: var(--hive-ink-strong); }
     .hive-btn--ghost { border-color: transparent; background: transparent; color: var(--hive-muted); }
     .hive-btn--ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--hive-text) 6%, transparent); border-color: transparent; color: var(--hive-text); }
     .hive-btn--sm { height: 30px; padding: 0 11px; border-radius: 6px; font-size: 12px; }
