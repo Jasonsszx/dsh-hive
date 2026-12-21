@@ -488,7 +488,6 @@ test('agent.create accepts expert profile fields, tags and avatar and records an
     assert.equal(agent.domain, '擅长代码评审；不做发布。');
     assert.equal(agent.methodology, '先复述意图，再列问题清单。');
     assert.equal(agent.source, 'custom');
-    assert.equal(agent.usageCount, 0);
     assert.equal(agent.pinned, false);
     const events = t.store.getAgentDetail(agent.id).events;
     assert.equal(events.length, 1);
@@ -544,32 +543,6 @@ test('agent.pin toggles pinned without bumping the config version', () => {
   }
 });
 
-test('agent.summon records usage and returns task defaults; a deleted expert cannot be summoned', () => {
-  const t = setup();
-  try {
-    const atlas = t.store.snapshot().agents.find((agent) => agent.id === 'agt_atlas');
-    t.advance(60_000);
-    const result = t.store.applyAction('agent.summon', { id: atlas.id }, 'summon-1');
-    assert.equal(result.agent.usageCount, atlas.usageCount + 1);
-    assert.equal(result.agent.lastUsedAt, t.clock.now.toISOString());
-    assert.equal(result.taskDefaults.agentId, atlas.id);
-    assert.equal(result.taskDefaults.category, '数据分析');
-    assert.equal(result.taskDefaults.description, atlas.description);
-    const events = t.store.getAgentDetail(atlas.id).events;
-    assert.ok(events.some((event) => event.kind === 'agent.summoned'));
-    // idempotent
-    assert.deepEqual(t.store.applyAction('agent.summon', { id: atlas.id }, 'summon-1').agent.usageCount, result.agent.usageCount);
-    // delete then summon: create a disposable expert first
-    const temporary = t.store.applyAction('agent.create', {
-      name: '临时专家', role: '临时', prompt: '临时提示词',
-    }).agent;
-    t.store.applyAction('agent.delete', { id: temporary.id, expectedVersion: temporary.version });
-    throwsHive(() => t.store.applyAction('agent.summon', { id: temporary.id }), 'NOT_FOUND');
-  } finally {
-    t.close();
-  }
-});
-
 test('agent detail lists events, task stats and keeps audit events through edits and deletes', () => {
   const t = setup();
   try {
@@ -593,10 +566,6 @@ test('agent detail lists events, task stats and keeps audit events through edits
     const taskDetail = t.store.getTaskDetail('H-125');
     assert.equal(taskDetail.agent.id, 'agt_atlas');
     assert.ok(Array.isArray(taskDetail.agentEvents));
-    const afterSummon = t.store.applyAction('agent.summon', { id: atlas.id });
-    assert.ok(afterSummon.agent);
-    const taskDetail2 = t.store.getTaskDetail('H-125');
-    assert.ok(taskDetail2.agentEvents.some((event) => event.kind === 'agent.summoned'));
   } finally {
     t.close();
   }
@@ -623,7 +592,6 @@ test('legacy workspace agents are normalised on load', () => {
     assert.equal(agent.avatarEmoji, '📊');
     assert.equal(agent.source, 'custom');
     assert.equal(agent.pinned, false);
-    assert.equal(agent.usageCount, 0);
     assert.deepEqual(agent.tags, []);
     assert.equal(agent.description, '');
     assert.equal(agent.version, 2);
@@ -682,7 +650,7 @@ test('新字段：何时唤起、可以做什么、知识库说明与条目会�
   }
 });
 
-test('预置专家与示例 Agent 带有新字段', () => {
+test('预置模板带有新字段，示例 Agent 也能通过创建获得这些字段', () => {
   const t = setup();
   try {
     const snap = t.store.snapshot();
@@ -692,13 +660,15 @@ test('预置专家与示例 Agent 带有新字段', () => {
       assert.ok(expert.knowledge, expert.name + ' 缺少 knowledge');
       assert.ok(Array.isArray(expert.knowledgeItems) && expert.knowledgeItems.length > 0, expert.name + ' 缺少 knowledgeItems');
     }
-    for (const agent of snap.agents) {
-      assert.ok(agent.whenToUse, agent.name + ' 缺少 whenToUse');
-      assert.ok(agent.canDo, agent.name + ' 缺少 canDo');
-      assert.ok(agent.knowledge, agent.name + ' 缺少 knowledge');
-      assert.ok(Array.isArray(agent.knowledgeItems) && agent.knowledgeItems.length > 0, agent.name + ' 缺少 knowledgeItems');
-    }
+    const created = t.store.applyAction('agent.create', {
+      name: '模板创建者', role: '角色', prompt: '提示词',
+      whenToUse: '需要时', canDo: '能做事', knowledge: '知识', knowledgeItems: ['条目一'],
+    }).agent;
+    assert.equal(created.whenToUse, '需要时');
+    assert.equal(created.canDo, '能做事');
+    assert.equal(created.knowledge, '知识');
+    assert.deepEqual(created.knowledgeItems, ['条目一']);
   } finally {
     t.close();
   }
-});
+});;

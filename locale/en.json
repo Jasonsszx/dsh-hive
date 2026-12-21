@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Hive swarm workspace",
-    "description": "Adds a Hive workspace in the left sidebar: a shared task board with kanban and list views, a WorkBuddy-style expert center (persona, methodology, skills and tool chain, with a built-in expert library, summon, pin and change history), versioned expert profiles and capability snapshots, simulated self-claim, submissions, review and a complete task timeline. Task details also show real subagent sessions from this DSH workspace, let you open the session in DSH, and link sessions to a task. Data is stored locally under the DSH home directory. Claiming remains a local identity-picker simulation and does not start or continue a subagent."
+    "description": "Adds a Hive workspace in the left sidebar: a shared task board with kanban and list views, a WorkBuddy-style Agent center (name, when to invoke, what it can do, persona and methodology, skills and MCPs, knowledge base, system prompt, with templates, pin and change history), versioned Agent profiles and capability snapshots, simulated self-claim, submissions, review and a complete task timeline. Task details also show real subagent sessions from this DSH workspace, let you open the session in DSH, and link sessions to a task. Data is stored locally under the DSH home directory. Claiming remains a local identity-picker simulation and does not start or continue a subagent."
   }
 }

@@ -757,7 +757,6 @@ window.__ModuleLoader__.load({
           payload.id = stored.id;
           payload.expectedVersion = versionRef.current;
         } else if (seed && seed.id) {
-          payload.templateId = seed.id;
           payload.source = 'builtin';
         }
         const result = await call(type, payload, requestIdRef.current);
@@ -2154,7 +2153,7 @@ window.__ModuleLoader__.load({
               setDialog(null);
               return;
             }
-            // Keep the expert page in view; the new task is already claimed by the summoned expert.
+            // Keep the Agent page in view; the new task is already claimed by the Agent.
             setDialog(null);
           },
         });

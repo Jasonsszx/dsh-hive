@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-hive",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Hive swarm workspace (DSH plugin): shared task board, WorkBuddy-style expert center with built-in expert library and summon, claim list, and real DSH subagent sessions linked to tasks.",
+  "description": "Hive swarm workspace (DSH plugin): shared task board, WorkBuddy-style Agent center with templates and knowledge base, claim list, and real DSH subagent sessions linked to tasks.",
   "type": "module",
   "license": "MIT",
   "main": "./index.js",
