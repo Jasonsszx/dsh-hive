@@ -557,9 +557,6 @@ window.__ModuleLoader__.load({
       role: '',
       category: '通用',
       description: '',
-      identity: '',
-      domain: '',
-      methodology: '',
       description: '',
       knowledge: '',
       knowledgeItems: '',
@@ -574,9 +571,6 @@ window.__ModuleLoader__.load({
       name: 'hive-agent-name',
       role: 'hive-agent-role',
       description: 'hive-agent-description',
-      identity: 'hive-agent-identity',
-      domain: 'hive-agent-domain',
-      methodology: 'hive-agent-methodology',
       knowledge: 'hive-agent-knowledge',
       prompt: 'hive-agent-prompt',
       tags: 'hive-agent-tags',
@@ -613,9 +607,6 @@ window.__ModuleLoader__.load({
           role: seed.role || '',
           category: seed.category || '通用',
           description: seed.description || '',
-          identity: seed.identity || '',
-          domain: seed.domain || '',
-          methodology: seed.methodology || '',
           description: seed.description || '',
           knowledge: seed.knowledge || '',
           knowledgeItems: Array.isArray(seed.knowledgeItems) ? seed.knowledgeItems.join('\n') : '',
@@ -674,9 +665,6 @@ window.__ModuleLoader__.load({
         else if (role.length > 60) fields.role = '职称不能超过 60 个字。';
         if (!prompt) fields.prompt = '请输入系统提示词。';
         if (form.description.trim().length > 600) fields.description = '能力介绍不能超过 600 个字。';
-        if (form.identity.trim().length > 4000) fields.identity = '人设身份不能超过 4000 个字。';
-        if (form.domain.trim().length > 4000) fields.domain = '擅长领域不能超过 4000 个字。';
-        if (form.methodology.trim().length > 8000) fields.methodology = '工作方法不能超过 8000 个字。';
         if (form.knowledge.trim().length > 4000) fields.knowledge = '知识库说明不能超过 4000 个字。';
         if (splitKnowledge(form.knowledgeItems).some((t) => t.length > 200)) fields.knowledge = '每个知识库条目不能超过 200 个字。';
         if (Object.keys(fields).length > 0) {
@@ -684,7 +672,6 @@ window.__ModuleLoader__.load({
           setError('请检查标出的字段后再保存。');
           if (fields.prompt) setSection('prompt');
           else if (fields.knowledge) setSection('knowledge');
-          else if (fields.methodology) setSection('profile');
           else setSection('basic');
           focusFieldForError(fields, EXPERT_FIELD_IDS);
           return;
@@ -699,9 +686,6 @@ window.__ModuleLoader__.load({
           role,
           category: form.category,
           description: form.description.trim(),
-          identity: form.identity.trim(),
-          domain: form.domain.trim(),
-          methodology: form.methodology.trim(),
           knowledge: form.knowledge.trim(),
           knowledgeItems: splitKnowledge(form.knowledgeItems),
           prompt,
@@ -762,7 +746,6 @@ window.__ModuleLoader__.load({
       const tabs = [
         { key: 'basic', label: '基本信息' },
         { key: 'prompt', label: '系统提示词' },
-        { key: 'profile', label: '人设与方法' },
         { key: 'abilities', label: 'Skills & MCPs' },
         { key: 'knowledge', label: '知识库' },
       ];
@@ -886,54 +869,6 @@ window.__ModuleLoader__.load({
             onChange: (event) => update('description', event.target.value),
           }),
           h(FieldError, { id: 'hive-agent-description-error', message: fieldErrors.description }),
-        ),
-      );
-
-      const profileSection = h(
-        Fragment,
-        null,
-
-        h(
-          'div',
-          { className: 'hive-field' },
-          h(FieldLabel, { htmlFor: 'hive-agent-identity' }, '人设身份'),
-          h('textarea', {
-            id: 'hive-agent-identity',
-            className: 'hive-textarea',
-            rows: 2,
-            value: form.identity,
-            placeholder: '写“是谁 + 有什么背景”，例如：有 10 年经验的后端工程师，熟悉 Go 与 Java',
-            onChange: (event) => update('identity', event.target.value),
-          }),
-          h(FieldError, { id: 'hive-agent-identity-error', message: fieldErrors.identity }),
-        ),
-        h(
-          'div',
-          { className: 'hive-field' },
-          h(FieldLabel, { htmlFor: 'hive-agent-domain' }, '擅长领域'),
-          h('textarea', {
-            id: 'hive-agent-domain',
-            className: 'hive-textarea',
-            rows: 2,
-            value: form.domain,
-            placeholder: '写清边界：做什么、不做什么',
-            onChange: (event) => update('domain', event.target.value),
-          }),
-          h(FieldError, { id: 'hive-agent-domain-error', message: fieldErrors.domain }),
-        ),
-        h(
-          'div',
-          { className: 'hive-field' },
-          h(FieldLabel, { htmlFor: 'hive-agent-methodology' }, '工作方法'),
-          h('textarea', {
-            id: 'hive-agent-methodology',
-            className: 'hive-textarea',
-            rows: 4,
-            value: form.methodology,
-            placeholder: '这位 Agent 拿到任务后的固定步骤、输出格式与约束',
-            onChange: (event) => update('methodology', event.target.value),
-          }),
-          h(FieldError, { id: 'hive-agent-methodology-error', message: fieldErrors.methodology }),
         ),
       );
 
@@ -1068,7 +1003,7 @@ window.__ModuleLoader__.load({
             ? `配置版本 v${stored.version} · 修改后对新认领生效`
             : seed
               ? `基于预置模板「${seed.name}」创建，可继续调整`
-              : '用人设 + 方法论 + 工具链描述一位成员',
+              : '描述这个 Agent 做什么、能做什么',
           onClose,
           footer,
           wide: true,
@@ -1114,7 +1049,6 @@ window.__ModuleLoader__.load({
           ),
           section === 'basic' ? basicSection : null,
           section === 'prompt' ? promptSection : null,
-          section === 'profile' ? profileSection : null,
           section === 'abilities' ? abilitiesSection : null,
           section === 'knowledge' ? knowledgeSection : null,
         ),
@@ -1331,13 +1265,6 @@ window.__ModuleLoader__.load({
             fieldBlock('什么情况下唤起', agent.whenToUse),
             fieldBlock('可以做什么', agent.canDo),
           ),
-          h(
-            'div',
-            { className: 'hive-truthGrid' },
-            fieldBlock('人设身份', agent.identity),
-            fieldBlock('擅长领域', agent.domain),
-          ),
-          fieldBlock('工作方法', agent.methodology),
           h(
             'div',
             { className: 'hive-truthGrid' },
