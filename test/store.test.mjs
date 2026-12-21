@@ -656,3 +656,35 @@ test('skill/mcp/knowledge 中心支持新增、编辑、删除并持久化', () 
     t.close();
   }
 });
+
+test('skill.import 从 SKILL.md 解析 name/when/description 与 scripts/references 结构并持久化', () => {
+  const t = setup();
+  try {
+    const md = [
+      '---',
+      'name: 代码审查',
+      'description: 审查代码并给出意见',
+      'when: 需要代码评审时',
+      '---',
+      '# 代码审查',
+      '使用 scripts/check.py 和 references/rubric.md 进行评审。',
+    ].join('\n');
+    const imported = t.store.applyAction('skill.import', { skillMd: md }, 'imp-1');
+    assert.equal(imported.item.name, '代码审查');
+    assert.equal(imported.item.when, '需要代码评审时');
+    assert.equal(imported.item.description, '审查代码并给出意见');
+    assert.deepEqual(imported.item.files, ['scripts/check.py', 'references/rubric.md']);
+    assert.ok(imported.item.id);
+    const snap = t.store.snapshot();
+    assert.ok(snap.catalogs.skills.some((entry) => entry.id === imported.item.id && entry.when === '需要代码评审时'));
+    const reopened = new HiveStore({ dataDir: t.dir, now: () => new Date(t.clock.now) });
+    assert.ok(reopened.snapshot().catalogs.skills.some((entry) => entry.name === '代码审查'));
+    throwsHive(() => t.store.applyAction('skill.import', { skillMd: '   ' }), 'VALIDATION');
+    // skill.create 不再写 version 字段
+    const created = t.store.applyAction('skill.create', { name: '手填技能', description: '描述' }).item;
+    assert.equal(created.when, '');
+    assert.ok(!('version' in created));
+  } finally {
+    t.close();
+  }
+});

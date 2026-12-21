@@ -1148,9 +1148,220 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------- resource centers
 
-    function CapabilityEntryDialog({ kind, item, snapshot, call, onClose, notify }) {
-      const isSkill = kind === 'skill';
-      const label = isSkill ? 'Skill' : 'MCP';
+    function parseSkillMdClient(raw) {
+      const text = typeof raw === 'string' ? raw : '';
+      let front = {};
+      let body = text;
+      const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+      if (m) {
+        for (const line of m[1].split(/\r?\n/)) {
+          const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+          if (kv) front[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
+        }
+        body = text.slice(m[0].length);
+      }
+      const files = [...new Set([...body.matchAll(/(?:^|[\s(])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-\/]+)/g)].map((x) => x[1]))];
+      const dirs = [...new Set(files.map((f) => f.split('/')[0]))];
+      return { name: front.name || '', when: front.when || front.when_to_use || front.whenToUse || '', description: front.description || '', body: body.trim(), files, dirs };
+    }
+
+    function SkillImportDialog({ item, snapshot, call, onClose, notify }) {
+      const [form, setForm] = useState(() => ({
+        id: item ? item.id : '',
+        name: item ? item.name : '',
+        description: item ? item.description : '',
+        when: item ? item.when || '' : '',
+        content: item ? item.content || '' : '',
+        files: item && Array.isArray(item.files) ? item.files.join('\n') : '',
+      }));
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const requestIdRef = useRef(null);
+      const fileInputRef = useRef(null);
+
+      function update(key, value) {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        setFieldErrors((previous) => {
+          if (!previous[key]) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      }
+
+      function applySkillMd(text) {
+        const parsed = parseSkillMdClient(text);
+        setForm((previous) => ({
+          ...previous,
+          content: text,
+          name: previous.name || parsed.name,
+          description: previous.description || parsed.description,
+          when: previous.when || parsed.when,
+        }));
+      }
+
+      function pickFile(event) {
+        const file = event.target.files && event.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => applySkillMd(String(reader.result || ''));
+        reader.onerror = () => setError('读取文件失败，请重试。');
+        reader.readAsText(file);
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const text = form.content.trim();
+        if (!text) {
+          setFieldErrors({ content: '请上传或粘贴 SKILL.md 内容。' });
+          return;
+        }
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const files = form.files.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        const type = item ? 'skill.update' : 'skill.import';
+        const payload = {
+          name: form.name.trim(),
+          description: form.description.trim(),
+          when: form.when.trim(),
+          content: text,
+          files,
+        };
+        if (item) payload.id = item.id;
+        else payload.skillMd = text;
+        const result = await call(type, payload, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '保存失败，请重试。');
+          if (result.fields) setFieldErrors(result.fields);
+          return;
+        }
+        notify(item ? `已更新 Skill「${form.name.trim()}」` : `已导入 Skill「${form.name.trim()}」`);
+        onClose();
+      }
+
+      return h(
+        Dialog,
+        {
+          title: item ? '编辑 Skill' : '导入 Skill',
+          subtitle: '从 SKILL.md 导入，可自动解析 name、when、description 与 scripts/references 结构',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'submit', form: 'hive-skill-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : item ? '保存' : '导入'),
+          ),
+        },
+        h(
+          'form',
+          { id: 'hive-skill-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(FormError, { message: error }),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-file' }, 'SKILL.md 文件'),
+            h(
+              'div',
+              { className: 'hive-filePick' },
+              h('input', {
+                ref: fileInputRef,
+                id: 'hive-skill-file',
+                type: 'file',
+                accept: '.md,.markdown,.txt,text/markdown,text/plain',
+                className: 'hive-fileInput',
+                onChange: pickFile,
+              }),
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn', onClick: () => fileInputRef.current && fileInputRef.current.click() },
+                '选择文件…',
+              ),
+              h('span', { className: 'hive-fileHint' }, '选择后会解析并填入下方字段'),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-formGrid' },
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-skill-name' }, 'Skill 名称（name）'),
+              h('input', {
+                id: 'hive-skill-name',
+                className: 'hive-input',
+                value: form.name,
+                maxLength: 60,
+                placeholder: '来自 SKILL.md 的 name',
+                onChange: (event) => update('name', event.target.value),
+              }),
+              h(FieldError, { message: fieldErrors.name }),
+            ),
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-skill-when' }, '什么时候用（when）'),
+              h('input', {
+                id: 'hive-skill-when',
+                className: 'hive-input',
+                value: form.when,
+                placeholder: '什么时候唤起这个 Skill',
+                onChange: (event) => update('when', event.target.value),
+              }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-desc' }, '描述（description）'),
+            h('textarea', {
+              id: 'hive-skill-desc',
+              className: 'hive-textarea',
+              rows: 2,
+              value: form.description,
+              maxLength: 300,
+              placeholder: '来自 SKILL.md 的 description',
+              onChange: (event) => update('description', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.description }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-content' }, 'SKILL.md 内容'),
+            h('textarea', {
+              id: 'hive-skill-content',
+              className: 'hive-textarea hive-promptBox',
+              rows: 7,
+              value: form.content,
+              placeholder: '选择 SKILL.md 文件或直接粘贴文件内容',
+              onChange: (event) => update('content', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.content }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-files' }, '附带文件（每行一个）'),
+            h('textarea', {
+              id: 'hive-skill-files',
+              className: 'hive-textarea',
+              rows: 3,
+              value: form.files,
+              placeholder: 'scripts/check.py\nreferences/rubric.md',
+              onChange: (event) => update('files', event.target.value),
+            }),
+            h('p', { className: 'hive-formNote' }, '从 SKILL.md 中解析出的 scripts / references / assets / templates 路径会自动列出，可手工补充。'),
+          ),
+        ),
+      );
+    }
+
+    function McpEntryDialog({ item, call, onClose, notify }) {
       const [form, setForm] = useState(() => ({
         id: item ? item.id : '',
         name: item ? item.name : '',
@@ -1185,7 +1396,7 @@ window.__ModuleLoader__.load({
         if (!requestIdRef.current) requestIdRef.current = uid();
         setBusy(true);
         setError('');
-        const type = item ? `${kind}.update` : `${kind}.create`;
+        const type = item ? 'mcp.update' : 'mcp.create';
         const payload = {
           name: form.name.trim(),
           version: form.version.trim() || '1.0',
@@ -1200,26 +1411,26 @@ window.__ModuleLoader__.load({
           if (result.fields) setFieldErrors(result.fields);
           return;
         }
-        notify(item ? `已更新 ${label}「${form.name.trim()}」` : `已新增 ${label}「${form.name.trim()}」`);
+        notify(item ? `已更新 MCP「${form.name.trim()}」` : `已新增 MCP「${form.name.trim()}」`);
         onClose();
       }
 
       return h(
         Dialog,
         {
-          title: item ? `编辑 ${label}` : `新增 ${label}`,
+          title: item ? '编辑 MCP' : '新增 MCP',
           onClose,
           footer: h(
             Fragment,
             null,
             h('span', { className: 'hive-spacer' }),
             h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
-            h('button', { type: 'submit', form: 'hive-cap-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : '保存'),
+            h('button', { type: 'submit', form: 'hive-mcp-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : '保存'),
           ),
         },
         h(
           'form',
-          { id: 'hive-cap-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          { id: 'hive-mcp-form', className: 'hive-form', onSubmit: submit, noValidate: true },
           h(FormError, { message: error }),
           h(
             'div',
@@ -1227,9 +1438,9 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'hive-field' },
-              h(FieldLabel, { htmlFor: 'hive-cap-name' }, '名称'),
+              h(FieldLabel, { htmlFor: 'hive-mcp-name' }, '名称'),
               h('input', {
-                id: 'hive-cap-name',
+                id: 'hive-mcp-name',
                 className: 'hive-input',
                 value: form.name,
                 maxLength: 60,
@@ -1241,9 +1452,9 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'hive-field' },
-              h(FieldLabel, { htmlFor: 'hive-cap-version' }, '版本'),
+              h(FieldLabel, { htmlFor: 'hive-mcp-version' }, '版本'),
               h('input', {
-                id: 'hive-cap-version',
+                id: 'hive-mcp-version',
                 className: 'hive-input',
                 value: form.version,
                 maxLength: 20,
@@ -1254,9 +1465,9 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-cap-description' }, '描述'),
+            h(FieldLabel, { htmlFor: 'hive-mcp-description' }, '描述'),
             h('textarea', {
-              id: 'hive-cap-description',
+              id: 'hive-mcp-description',
               className: 'hive-textarea',
               rows: 3,
               value: form.description,
@@ -1384,7 +1595,18 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ResourceCenter({ kind, snapshot, query = '', call, notify }) {
+    const SKILL_CREATE_PROMPT = [
+      '请在当前 DSH 工作区的 skills 目录下新建一个 Skill：',
+      '',
+      '1. 先确定 skill 的 name（短横线命名，如 code-review）、when（什么时候用）、description（做什么）。',
+      '2. 创建目录 <skill-name>/SKILL.md，frontmatter 包含 name、description、when 三个字段，正文写清楚工作流程、输出格式与约束。',
+      '3. 如果 skill 需要脚本或参考资料，在目录下建 scripts/、references/ 等子目录并放好文件，在 SKILL.md 中引用这些路径。',
+      '4. 完成后把改动清单（新建了哪些文件）列出来。',
+      '',
+      '如果你需要我补充具体要求，请先提问；否则按上面的结构直接创建。',
+    ].join('\n');
+
+    function ResourceCenter({ kind, snapshot, query = '', call, notify, openSession }) {
       const isSkill = kind === 'skill';
       const label = isSkill ? 'Skill' : 'MCP';
       const catalog = (isSkill ? snapshot.catalogs.skills : snapshot.catalogs.mcps) || [];
@@ -1392,11 +1614,23 @@ window.__ModuleLoader__.load({
       const needle = query.trim().toLowerCase();
       const items = catalog.filter((entry) => {
         if (!needle) return true;
-        return [entry.name, entry.id, entry.description].filter(Boolean).join(' ').toLowerCase().includes(needle);
+        return [entry.name, entry.id, entry.description, entry.when].filter(Boolean).join(' ').toLowerCase().includes(needle);
       });
       const [dialog, setDialog] = useState(null);
       const usedBy = (entry) =>
         all.filter((agent) => (isSkill ? agent.skills : agent.mcps || []).includes(entry.id));
+
+      function startNewSkill() {
+        if (typeof startSession !== 'function') {
+          notify('未连接到 DSH 会话，无法打开新会话。');
+          return;
+        }
+        try {
+          startSession(undefined, { prompt: SKILL_CREATE_PROMPT, whenDraftExists: 'replace' });
+        } catch (error) {
+          notify(error && error.message ? error.message : '无法打开新会话。');
+        }
+      }
 
       return h(
         Fragment,
@@ -1409,14 +1643,26 @@ window.__ModuleLoader__.load({
             { className: 'hive-count', title: `${label} 总数` },
             `${items.length} / ${catalog.length} 个 ${label}`,
           ),
+          isSkill
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--sm hive-pageAction',
+                  onClick: startNewSkill,
+                  title: '打开新的 DSH 会话，把生成 Skill 的提示词发过去',
+                },
+                '新增 Skill',
+              )
+            : null,
           h(
             'button',
             {
               type: 'button',
-              className: 'hive-btn hive-btn--primary hive-btn--sm hive-pageAction',
+              className: 'hive-btn hive-btn--primary hive-btn--sm' + (isSkill ? '' : ' hive-pageAction'),
               onClick: () => setDialog({ kind: 'create' }),
             },
-            `新增 ${label}`,
+            isSkill ? '导入 Skill' : `新增 ${label}`,
           ),
         ),
         items.length === 0
@@ -1436,10 +1682,22 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'hive-resourceHead' },
                     h('h3', { className: 'hive-resourceName' }, entry.name),
-                    h('span', { className: 'hive-ver' }, `v${entry.version || '1.0'}`),
+                    entry.version ? h('span', { className: 'hive-ver' }, `v${entry.version}`) : null,
                   ),
                   h('code', { className: 'hive-mono hive-resourceId' }, entry.id),
+                  isSkill && entry.when
+                    ? h('p', { className: 'hive-resourceWhen' }, h('b', null, 'when '), entry.when)
+                    : null,
                   h('p', { className: 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
+                  isSkill && Array.isArray(entry.files) && entry.files.length > 0
+                    ? h(
+                        'div',
+                        { className: 'hive-resourceFiles' },
+                        entry.files.map((file) =>
+                          h('span', { key: file, className: 'hive-fileChip', title: file }, file),
+                        ),
+                      )
+                    : null,
                   h(
                     'div',
                     { className: 'hive-resourceFoot' },
@@ -1454,7 +1712,7 @@ window.__ModuleLoader__.load({
                           className: 'hive-btn hive-btn--sm',
                           onClick: () => setDialog({ kind: 'edit', item: entry }),
                         },
-                        '编辑',
+                        isSkill ? '编辑' : '编辑',
                       ),
                       h(
                         'button',
@@ -1475,17 +1733,24 @@ window.__ModuleLoader__.load({
               }),
             ),
         dialog
-          ? h(CapabilityEntryDialog, {
-              kind,
-              item: dialog.kind === 'edit' ? dialog.item : null,
-              snapshot,
-              call,
-              notify,
-              onClose: () => setDialog(null),
-            })
+          ? isSkill
+            ? h(SkillImportDialog, {
+                item: dialog.kind === 'edit' ? dialog.item : null,
+                snapshot,
+                call,
+                notify,
+                onClose: () => setDialog(null),
+              })
+            : h(McpEntryDialog, {
+                item: dialog.kind === 'edit' ? dialog.item : null,
+                call,
+                notify,
+                onClose: () => setDialog(null),
+              })
           : null,
       );
     }
+
 
     function KnowledgeCenter({ snapshot, query = '', call, notify }) {
       const catalog = snapshot.catalogs.knowledge || [];
@@ -1586,6 +1851,7 @@ window.__ModuleLoader__.load({
           : null,
       );
     }
+
 
 
     function ExpertCard({ agent, tasks, snapshot, onEdit, onView, onClaims }) {
@@ -3153,6 +3419,8 @@ window.__ModuleLoader__.load({
 
     function HivePanel(props) {
       const openSession = props && typeof props.openSession === 'function' ? props.openSession : null;
+      const startSession = props && typeof props.startSession === 'function' ? props.startSession : null;
+      const getWorkspaceId = props && typeof props.getWorkspaceId === 'function' ? props.getWorkspaceId : null;
       const [data, setData] = useState(null);
       const [loadError, setLoadError] = useState('');
       const [syncError, setSyncError] = useState('');
@@ -3504,9 +3772,9 @@ window.__ModuleLoader__.load({
           picker: expertPicker,
         });
       } else if (page === 3) {
-        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify });
+        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify, startSession });
       } else if (page === 4) {
-        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify });
+        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify, startSession });
       } else if (page === 5) {
         boardArea = h(KnowledgeCenter, { snapshot: data, query, call, notify });
       } else if (filtered.length === 0) {
@@ -3955,6 +4223,13 @@ window.__ModuleLoader__.load({
     .hive-resourceHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
     .hive-resourceName { font-size: 16px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
     .hive-resourceId { display: block; margin-top: 2px; color: var(--hive-muted); }
+    .hive-resourceWhen { margin: 8px 0 0 !important; padding: 6px 9px; border-radius: 8px; background: var(--hive-surface-2); color: var(--hive-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .hive-resourceWhen b { color: var(--hive-ink-lit); font-weight: 650; margin-right: 4px; }
+    .hive-resourceFiles { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+    .hive-fileChip { padding: 2px 7px; border: 1px solid var(--hive-line); border-radius: 6px; background: var(--hive-surface); color: var(--hive-muted); font-family: Consolas, "SFMono-Regular", monospace; font-size: 11px; }
+    .hive-filePick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .hive-fileInput { display: none; }
+    .hive-fileHint { color: var(--hive-muted); font-size: 12px; }
     .hive-resourceDesc { margin: 10px 0 0 !important; color: var(--hive-text); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
     .hive-resourceContent { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 6px 0 0 !important; color: var(--hive-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
     .hive-resourceFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
@@ -4271,6 +4546,20 @@ window.__ModuleLoader__.load({
             if (workspace && typeof workspace.openSession === 'function') {
               workspace.openSession(sessionId);
             }
+          },
+          startSession: (workspaceId, options) => {
+            const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace;
+            if (workspace && typeof workspace.startSession === 'function') {
+              return workspace.startSession(workspaceId, options);
+            }
+            return undefined;
+          },
+          getWorkspaceId: () => {
+            const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace;
+            if (!workspace) return undefined;
+            if (typeof workspace.currentWorkspaceId === 'function') return workspace.currentWorkspaceId();
+            const state = typeof workspace.getState === 'function' ? workspace.getState() : null;
+            return state && state.workspaceId ? state.workspaceId : undefined;
           },
         }),
       }, HivePanel));
