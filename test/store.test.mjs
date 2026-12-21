@@ -444,13 +444,10 @@ test('expert catalogs, categories and demo agents expose the workbuddy-style fie
     const snap = t.store.snapshot();
     assert.ok(snap.catalogs.expertCategories.includes('数据分析'));
     assert.equal(snap.catalogs.builtinExperts.length, 6);
-    assert.ok(snap.catalogs.builtinExperts.every((expert) => expert.identity && expert.methodology));
     const atlas = snap.agents.find((agent) => agent.id === 'agt_atlas');
     assert.equal(atlas.category, '数据分析');
     assert.deepEqual(atlas.tags, ['指标', 'SQL']);
     assert.ok(atlas.description.length > 0);
-    assert.ok(atlas.identity.length > 0);
-    assert.ok(atlas.methodology.length > 0);
   } finally {
     t.close();
   }
@@ -464,9 +461,6 @@ test('agent.create accepts expert profile fields and tags and records an audit e
       role: ' 后端工程师 · 代码评审 ',
       category: '质量测试',
       description: '  从可维护性与安全性评审改动。 ',
-      identity: ' 有 10 年经验的后端工程师。 ',
-      domain: ' 擅长代码评审；不做发布。 ',
-      methodology: ' 先复述意图，再列问题清单。 ',
       prompt: '你是代码评审官。',
       tags: '评审, 质量、 评审',
       skills: ['test-planning'],
@@ -478,9 +472,6 @@ test('agent.create accepts expert profile fields and tags and records an audit e
     assert.equal(agent.role, '后端工程师 · 代码评审');
     assert.equal(agent.category, '质量测试');
     assert.deepEqual(agent.tags, ['评审', '质量']);
-    assert.equal(agent.identity, '有 10 年经验的后端工程师。');
-    assert.equal(agent.domain, '擅长代码评审；不做发布。');
-    assert.equal(agent.methodology, '先复述意图，再列问题清单。');
     assert.equal(agent.source, 'custom');
     const events = t.store.getAgentDetail(agent.id).events;
     assert.equal(events.length, 1);
@@ -498,7 +489,7 @@ test('agent detail lists events, task stats and keeps audit events through edits
     t.store.applyAction('agent.update', {
       id: atlas.id, expectedVersion: atlas.version,
       name: atlas.name, role: atlas.role, prompt: atlas.prompt,
-      description: '更新后的介绍', identity: atlas.identity, domain: atlas.domain, methodology: atlas.methodology,
+      description: '更新后的介绍',
       category: atlas.category, tags: atlas.tags,
       skills: atlas.skills, tools: atlas.tools, mcps: atlas.mcps,
     }, 'update-1');
