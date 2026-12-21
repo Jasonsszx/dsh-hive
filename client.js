@@ -1823,7 +1823,7 @@ window.__ModuleLoader__.load({
     }
 
 
-    function ResourceCenter({ kind, snapshot, query = '', call, notify, openSession }) {
+    function ResourceCenter({ kind, snapshot, query = '', call, notify, openSession, startSession, getWorkspaceId }) {
       const isSkill = kind === 'skill';
       const label = isSkill ? 'Skill' : 'MCP';
       const catalog = (isSkill ? snapshot.catalogs.skills : snapshot.catalogs.mcps) || [];
@@ -1843,7 +1843,8 @@ window.__ModuleLoader__.load({
           return;
         }
         try {
-          startSession(undefined, { prompt: SKILL_CREATE_PROMPT, whenDraftExists: 'replace' });
+          const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : undefined;
+          startSession(workspaceId, { prompt: SKILL_CREATE_PROMPT, whenDraftExists: 'replace' });
         } catch (error) {
           notify(error && error.message ? error.message : '无法打开新会话。');
         }
@@ -4013,9 +4014,9 @@ window.__ModuleLoader__.load({
           picker: expertPicker,
         });
       } else if (page === 3) {
-        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify, startSession });
+        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify, startSession, getWorkspaceId });
       } else if (page === 4) {
-        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify, startSession });
+        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify, startSession, getWorkspaceId });
       } else if (page === 5) {
         boardArea = h(KnowledgeCenter, { snapshot: data, query, call, notify });
       } else if (filtered.length === 0) {
