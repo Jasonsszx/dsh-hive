@@ -560,8 +560,7 @@ window.__ModuleLoader__.load({
       identity: '',
       domain: '',
       methodology: '',
-      whenToUse: '',
-      canDo: '',
+      description: '',
       knowledge: '',
       knowledgeItems: '',
       prompt: '',
@@ -578,8 +577,6 @@ window.__ModuleLoader__.load({
       identity: 'hive-agent-identity',
       domain: 'hive-agent-domain',
       methodology: 'hive-agent-methodology',
-      whenToUse: 'hive-agent-when',
-      canDo: 'hive-agent-cando',
       knowledge: 'hive-agent-knowledge',
       prompt: 'hive-agent-prompt',
       tags: 'hive-agent-tags',
@@ -619,8 +616,7 @@ window.__ModuleLoader__.load({
           identity: seed.identity || '',
           domain: seed.domain || '',
           methodology: seed.methodology || '',
-          whenToUse: seed.whenToUse || '',
-          canDo: seed.canDo || '',
+          description: seed.description || '',
           knowledge: seed.knowledge || '',
           knowledgeItems: Array.isArray(seed.knowledgeItems) ? seed.knowledgeItems.join('\n') : '',
           prompt: seed.prompt || '',
@@ -681,8 +677,6 @@ window.__ModuleLoader__.load({
         if (form.identity.trim().length > 4000) fields.identity = '人设身份不能超过 4000 个字。';
         if (form.domain.trim().length > 4000) fields.domain = '擅长领域不能超过 4000 个字。';
         if (form.methodology.trim().length > 8000) fields.methodology = '工作方法不能超过 8000 个字。';
-        if (form.whenToUse.trim().length > 4000) fields.whenToUse = '何时唤起不能超过 4000 个字。';
-        if (form.canDo.trim().length > 4000) fields.canDo = '可以做什么不能超过 4000 个字。';
         if (form.knowledge.trim().length > 4000) fields.knowledge = '知识库说明不能超过 4000 个字。';
         if (splitKnowledge(form.knowledgeItems).some((t) => t.length > 200)) fields.knowledge = '每个知识库条目不能超过 200 个字。';
         if (Object.keys(fields).length > 0) {
@@ -690,7 +684,6 @@ window.__ModuleLoader__.load({
           setError('请检查标出的字段后再保存。');
           if (fields.prompt) setSection('prompt');
           else if (fields.knowledge) setSection('knowledge');
-          else if (fields.canDo || fields.whenToUse) setSection('basic');
           else if (fields.methodology) setSection('profile');
           else setSection('basic');
           focusFieldForError(fields, EXPERT_FIELD_IDS);
@@ -709,8 +702,6 @@ window.__ModuleLoader__.load({
           identity: form.identity.trim(),
           domain: form.domain.trim(),
           methodology: form.methodology.trim(),
-          whenToUse: form.whenToUse.trim(),
-          canDo: form.canDo.trim(),
           knowledge: form.knowledge.trim(),
           knowledgeItems: splitKnowledge(form.knowledgeItems),
           prompt,
@@ -885,50 +876,23 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'hive-field' },
-          h(FieldLabel, { htmlFor: 'hive-agent-when' }, '什么时候唤起这个 Agent？'),
+          h(FieldLabel, { htmlFor: 'hive-agent-description' }, '描述'),
           h('textarea', {
-            id: 'hive-agent-when',
+            id: 'hive-agent-description',
             className: 'hive-textarea',
-            rows: 2,
-            value: form.whenToUse,
-            placeholder: '描述适合交给它的任务场景，例如：需要代码评审或发布前把关时',
-            onChange: (event) => update('whenToUse', event.target.value),
+            rows: 3,
+            value: form.description,
+            placeholder: '描述这个 Agent 什么时候唤起、可以做什么',
+            onChange: (event) => update('description', event.target.value),
           }),
-          h(FieldError, { id: 'hive-agent-when-error', message: fieldErrors.whenToUse }),
-        ),
-        h(
-          'div',
-          { className: 'hive-field' },
-          h(FieldLabel, { htmlFor: 'hive-agent-cando' }, '这个 Agent 可以做什么？'),
-          h('textarea', {
-            id: 'hive-agent-cando',
-            className: 'hive-textarea',
-            rows: 2,
-            value: form.canDo,
-            placeholder: '写清能做的事、边界与不能做的事',
-            onChange: (event) => update('canDo', event.target.value),
-          }),
-          h(FieldError, { id: 'hive-agent-cando-error', message: fieldErrors.canDo }),
+          h(FieldError, { id: 'hive-agent-description-error', message: fieldErrors.description }),
         ),
       );
 
       const profileSection = h(
         Fragment,
         null,
-        h(
-          'div',
-          { className: 'hive-field' },
-          h(FieldLabel, { htmlFor: 'hive-agent-description' }, '能力介绍'),
-          h('textarea', {
-            id: 'hive-agent-description',
-            className: 'hive-textarea',
-            rows: 2,
-            value: form.description,
-            placeholder: '一句话概括这位 Agent 擅长什么（卡片上显示）',
-            onChange: (event) => update('description', event.target.value),
-          }),
-          h(FieldError, { id: 'hive-agent-description-error', message: fieldErrors.description }),
-        ),
+
         h(
           'div',
           { className: 'hive-field' },

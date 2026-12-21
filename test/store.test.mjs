@@ -601,17 +601,15 @@ test('预置模板带有新字段，示例 Agent 也能通过创建获得这些�
   try {
     const snap = t.store.snapshot();
     for (const expert of snap.catalogs.builtinExperts) {
-      assert.ok(expert.whenToUse, expert.name + ' 缺少 whenToUse');
-      assert.ok(expert.canDo, expert.name + ' 缺少 canDo');
+      assert.ok(expert.description, expert.name + ' 缺少 description');
       assert.ok(expert.knowledge, expert.name + ' 缺少 knowledge');
       assert.ok(Array.isArray(expert.knowledgeItems) && expert.knowledgeItems.length > 0, expert.name + ' 缺少 knowledgeItems');
     }
     const created = t.store.applyAction('agent.create', {
       name: '模板创建者', role: '角色', prompt: '提示词',
-      whenToUse: '需要时', canDo: '能做事', knowledge: '知识', knowledgeItems: ['条目一'],
+      description: '什么时候唤起、能做什么', knowledge: '知识', knowledgeItems: ['条目一'],
     }).agent;
-    assert.equal(created.whenToUse, '需要时');
-    assert.equal(created.canDo, '能做事');
+    assert.equal(created.description, '什么时候唤起、能做什么');
     assert.equal(created.knowledge, '知识');
     assert.deepEqual(created.knowledgeItems, ['条目一']);
   } finally {
