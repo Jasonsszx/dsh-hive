@@ -37,4 +37,23 @@ export function apply(ctx, config = {}) {
       'dsh-hive: /__dsh-hive snapshot, task and action routes',
     );
   });
+
+  // 蜂群模式 preset：新会话以 preset `swarm` 创建时默认开启 Agent Teams。
+  // agentTeams 是宿主级单例服务，preset 里不能重复声明它（会被当成服务泄漏
+  // 拒绝挂载），所以在这里按会话的 preset 选择开启 team/mode。
+  ctx.inject(['agentPresets', 'agentTeams'], (teamCtx) => {
+    teamCtx.on('agent/created', async ({ agent, source }) => {
+      if (source !== 'startup' || !agent || !agent.session) return;
+      if (agent.session.header.origin === 'subagent') return;
+      try {
+        const presetId = teamCtx.agentPresets.presetForSession(agent.session);
+        if (presetId !== 'swarm') return;
+        await teamCtx.agentTeams.setEnabled(agent, true);
+      } catch (error) {
+        teamCtx.logger?.warn?.(
+          `dsh-hive: could not enable Agent Teams for the swarm preset: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    });
+  });
 }

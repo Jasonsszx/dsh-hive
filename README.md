@@ -54,7 +54,7 @@
 
 重启并刷新 DSH 页面即可在左侧栏看到「蜂群协作台」。也可以复制 `cordis.patch.yml` 的写法，用 `plugin_manager` 以本地包方式安装。
 
-插件自带的 `cordis.patch.yml` 还声明了一个 agent preset **蜂群模式**（`id: swarm`，order 5），和标准 / PTC / 极简 / 创造模式一样会出现在新建会话的「模式」下拉里。这个 preset 在标准模式的基础上默认开启 Agent Teams（`agent-team` 的 `defaultEnabled: true` 和 `tool-agent-team`），主 Agent 可以用 `team_task_create` 等工具把任务分给蜂群成员。
+插件自带的 `cordis.patch.yml` 还声明了一个 agent preset **蜂群模式**（`id: swarm`，order 5），和标准 / PTC / 极简 / 创造模式一样会出现在新建会话的「模式」下拉里。`agentTeams` 是宿主级单例服务（由 `dsh-base` 注册），preset 里不能重复声明 `agent-team`（会被审计判为服务泄漏并拒绝挂载），所以 preset 只挂 `tool-agent-team` 暴露团队工具；`index.js` 监听 `agent/created`，当会话的 preset 是 `swarm` 时调用 `agentTeams.setEnabled(agent, true)` 开启 Team 模式，主 Agent 就能用 `team_task_create` 等工具把任务分给蜂群成员。
 
 ## 数据与配置
 
