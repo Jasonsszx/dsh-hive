@@ -4041,8 +4041,8 @@ window.__ModuleLoader__.load({
         }
         try {
           const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : undefined;
-          startSession(workspaceId, { prompt, whenDraftExists: 'replace' });
-          notify('已在新会话中填好任务流提示词。');
+          startSession(workspaceId, { agentPreset: 'swarm', prompt, whenDraftExists: 'replace' });
+          notify('已用蜂群模式打开新会话，任务流提示词已填好。');
           onClose();
         } catch (caught) {
           notify(caught && caught.message ? caught.message : '无法打开新会话。');
@@ -4053,7 +4053,7 @@ window.__ModuleLoader__.load({
         Dialog,
         {
           title: '用蜂群模式派发「' + flow.name + '」',
-          subtitle: '选择蜂群模式后，这份任务流会发到主对话，由主 Agent 登记任务并交由蜂群里的智能体认领。',
+          subtitle: '选择蜂群模式后，这份任务流会发到主对话，由主 Agent 登记任务并交由蜂群里的智能体认领。也可以在新会话的模式下拉里直接选「蜂群模式」。',
           onClose,
           wide: true,
           footer: h(
