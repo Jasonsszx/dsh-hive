@@ -688,3 +688,50 @@ test('skill.import 从 SKILL.md 解析 name/when/description 与 scripts/referen
     t.close();
   }
 });
+
+test('mcp.register 支持标准 mcpServers JSON 注册与 HTTP/stdio 配置', () => {
+  const t = setup();
+  try {
+    const json = JSON.stringify({
+      mcpServers: {
+        github: { type: 'http', url: 'https://api.github.com/mcp', headers: { Authorization: 'Bearer x' }, description: 'GitHub MCP' },
+        local: { type: 'stdio', command: 'npx', args: ['-y', 'server'], env: { TOKEN: 'y' } },
+      },
+    });
+    const result = t.store.applyAction('mcp.register', { configJson: json }, 'reg-1');
+    assert.equal(result.items.length, 2);
+    assert.equal(result.items[0].type, 'http');
+    assert.equal(result.items[0].url, 'https://api.github.com/mcp');
+    assert.equal(result.items[0].headers.Authorization, 'Bearer x');
+    assert.equal(result.items[1].type, 'stdio');
+    assert.deepEqual(result.items[1].args, ['-y', 'server']);
+    assert.equal(result.items[1].env.TOKEN, 'y');
+    assert.ok(t.store.snapshot().catalogs.mcps.some((entry) => entry.name === 'github'));
+    throwsHive(() => t.store.applyAction('mcp.register', { configJson: '{bad' }), 'VALIDATION');
+    throwsHive(() => t.store.applyAction('mcp.register', { configJson: '{}' }), 'VALIDATION');
+  } finally {
+    t.close();
+  }
+});
+
+test('knowledge.import 记录文件名/类型/切块与向量并持久化', () => {
+  const t = setup();
+  try {
+    const result = t.store.applyAction('knowledge.import', {
+      fileName: '产品规范.md',
+      content: '这是一份产品规范文档。'.repeat(40),
+    }, 'kb-imp-1');
+    const item = result.item;
+    assert.equal(item.fileName, '产品规范.md');
+    assert.equal(item.fileType, 'md');
+    assert.ok(item.chunks.length > 0);
+    assert.ok(item.name.includes('产品规范'));
+    const snap = t.store.snapshot();
+    assert.equal(snap.catalogs.knowledge.length, 1);
+    const reopened = new HiveStore({ dataDir: t.dir, now: () => new Date(t.clock.now) });
+    assert.equal(reopened.snapshot().catalogs.knowledge[0].fileName, '产品规范.md');
+    throwsHive(() => t.store.applyAction('knowledge.import', { fileName: 'x.md', content: '   ' }), 'VALIDATION');
+  } finally {
+    t.close();
+  }
+});

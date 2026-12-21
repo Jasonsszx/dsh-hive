@@ -1148,218 +1148,20 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------- resource centers
 
-    function parseSkillMdClient(raw) {
-      const text = typeof raw === 'string' ? raw : '';
-      let front = {};
-      let body = text;
-      const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
-      if (m) {
-        for (const line of m[1].split(/\r?\n/)) {
-          const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-          if (kv) front[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
-        }
-        body = text.slice(m[0].length);
-      }
-      const files = [...new Set([...body.matchAll(/(?:^|[\s(])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-\/]+)/g)].map((x) => x[1]))];
-      const dirs = [...new Set(files.map((f) => f.split('/')[0]))];
-      return { name: front.name || '', when: front.when || front.when_to_use || front.whenToUse || '', description: front.description || '', body: body.trim(), files, dirs };
-    }
-
-    function SkillImportDialog({ item, snapshot, call, onClose, notify }) {
-      const [form, setForm] = useState(() => ({
-        id: item ? item.id : '',
-        name: item ? item.name : '',
-        description: item ? item.description : '',
-        when: item ? item.when || '' : '',
-        content: item ? item.content || '' : '',
-        files: item && Array.isArray(item.files) ? item.files.join('\n') : '',
-      }));
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      const [fieldErrors, setFieldErrors] = useState({});
-      const requestIdRef = useRef(null);
-      const fileInputRef = useRef(null);
-
-      function update(key, value) {
-        setForm((previous) => ({ ...previous, [key]: value }));
-        setFieldErrors((previous) => {
-          if (!previous[key]) return previous;
-          const next = { ...previous };
-          delete next[key];
-          return next;
-        });
-      }
-
-      function applySkillMd(text) {
-        const parsed = parseSkillMdClient(text);
-        setForm((previous) => ({
-          ...previous,
-          content: text,
-          name: previous.name || parsed.name,
-          description: previous.description || parsed.description,
-          when: previous.when || parsed.when,
-        }));
-      }
-
-      function pickFile(event) {
-        const file = event.target.files && event.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => applySkillMd(String(reader.result || ''));
-        reader.onerror = () => setError('读取文件失败，请重试。');
-        reader.readAsText(file);
-      }
-
-      async function submit(event) {
-        event.preventDefault();
-        if (busy) return;
-        const text = form.content.trim();
-        if (!text) {
-          setFieldErrors({ content: '请上传或粘贴 SKILL.md 内容。' });
-          return;
-        }
-        if (!requestIdRef.current) requestIdRef.current = uid();
-        setBusy(true);
-        setError('');
-        const files = form.files.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-        const type = item ? 'skill.update' : 'skill.import';
-        const payload = {
-          name: form.name.trim(),
-          description: form.description.trim(),
-          when: form.when.trim(),
-          content: text,
-          files,
-        };
-        if (item) payload.id = item.id;
-        else payload.skillMd = text;
-        const result = await call(type, payload, requestIdRef.current);
-        setBusy(false);
-        if (!result.ok) {
-          setError(result.error || '保存失败，请重试。');
-          if (result.fields) setFieldErrors(result.fields);
-          return;
-        }
-        notify(item ? `已更新 Skill「${form.name.trim()}」` : `已导入 Skill「${form.name.trim()}」`);
-        onClose();
-      }
-
-      return h(
-        Dialog,
-        {
-          title: item ? '编辑 Skill' : '导入 Skill',
-          subtitle: '从 SKILL.md 导入，可自动解析 name、when、description 与 scripts/references 结构',
-          onClose,
-          footer: h(
-            Fragment,
-            null,
-            h('span', { className: 'hive-spacer' }),
-            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
-            h('button', { type: 'submit', form: 'hive-skill-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : item ? '保存' : '导入'),
-          ),
+    const MCP_JSON_EXAMPLE = JSON.stringify(
+      {
+        mcpServers: {
+          example: {
+            type: 'http',
+            url: 'https://example.com/mcp',
+            headers: { Authorization: 'Bearer <token>' },
+            description: '示例 MCP 服务',
+          },
         },
-        h(
-          'form',
-          { id: 'hive-skill-form', className: 'hive-form', onSubmit: submit, noValidate: true },
-          h(FormError, { message: error }),
-          h(
-            'div',
-            { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-skill-file' }, 'SKILL.md 文件'),
-            h(
-              'div',
-              { className: 'hive-filePick' },
-              h('input', {
-                ref: fileInputRef,
-                id: 'hive-skill-file',
-                type: 'file',
-                accept: '.md,.markdown,.txt,text/markdown,text/plain',
-                className: 'hive-fileInput',
-                onChange: pickFile,
-              }),
-              h(
-                'button',
-                { type: 'button', className: 'hive-btn', onClick: () => fileInputRef.current && fileInputRef.current.click() },
-                '选择文件…',
-              ),
-              h('span', { className: 'hive-fileHint' }, '选择后会解析并填入下方字段'),
-            ),
-          ),
-          h(
-            'div',
-            { className: 'hive-formGrid' },
-            h(
-              'div',
-              { className: 'hive-field' },
-              h(FieldLabel, { htmlFor: 'hive-skill-name' }, 'Skill 名称（name）'),
-              h('input', {
-                id: 'hive-skill-name',
-                className: 'hive-input',
-                value: form.name,
-                maxLength: 60,
-                placeholder: '来自 SKILL.md 的 name',
-                onChange: (event) => update('name', event.target.value),
-              }),
-              h(FieldError, { message: fieldErrors.name }),
-            ),
-            h(
-              'div',
-              { className: 'hive-field' },
-              h(FieldLabel, { htmlFor: 'hive-skill-when' }, '什么时候用（when）'),
-              h('input', {
-                id: 'hive-skill-when',
-                className: 'hive-input',
-                value: form.when,
-                placeholder: '什么时候唤起这个 Skill',
-                onChange: (event) => update('when', event.target.value),
-              }),
-            ),
-          ),
-          h(
-            'div',
-            { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-skill-desc' }, '描述（description）'),
-            h('textarea', {
-              id: 'hive-skill-desc',
-              className: 'hive-textarea',
-              rows: 2,
-              value: form.description,
-              maxLength: 300,
-              placeholder: '来自 SKILL.md 的 description',
-              onChange: (event) => update('description', event.target.value),
-            }),
-            h(FieldError, { message: fieldErrors.description }),
-          ),
-          h(
-            'div',
-            { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-skill-content' }, 'SKILL.md 内容'),
-            h('textarea', {
-              id: 'hive-skill-content',
-              className: 'hive-textarea hive-promptBox',
-              rows: 7,
-              value: form.content,
-              placeholder: '选择 SKILL.md 文件或直接粘贴文件内容',
-              onChange: (event) => update('content', event.target.value),
-            }),
-            h(FieldError, { message: fieldErrors.content }),
-          ),
-          h(
-            'div',
-            { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-skill-files' }, '附带文件（每行一个）'),
-            h('textarea', {
-              id: 'hive-skill-files',
-              className: 'hive-textarea',
-              rows: 3,
-              value: form.files,
-              placeholder: 'scripts/check.py\nreferences/rubric.md',
-              onChange: (event) => update('files', event.target.value),
-            }),
-            h('p', { className: 'hive-formNote' }, '从 SKILL.md 中解析出的 scripts / references / assets / templates 路径会自动列出，可手工补充。'),
-          ),
-        ),
-      );
-    }
+      },
+      null,
+      2,
+    );
 
     function McpEntryDialog({ item, call, onClose, notify }) {
       const [form, setForm] = useState(() => ({
@@ -1367,6 +1169,12 @@ window.__ModuleLoader__.load({
         name: item ? item.name : '',
         version: item ? item.version || '1.0' : '1.0',
         description: item ? item.description : '',
+        type: item ? item.type || 'http' : 'http',
+        url: item ? item.url || '' : '',
+        command: item ? item.command || '' : '',
+        args: item && Array.isArray(item.args) ? item.args.join('\n') : '',
+        headers: item && item.headers ? JSON.stringify(item.headers, null, 2) : '',
+        env: item && item.env ? JSON.stringify(item.env, null, 2) : '',
       }));
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
@@ -1381,6 +1189,16 @@ window.__ModuleLoader__.load({
           delete next[key];
           return next;
         });
+      }
+
+      function parseJsonField(text) {
+        if (!text.trim()) return undefined;
+        try {
+          const parsed = JSON.parse(text);
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
+        } catch {
+          return undefined;
+        }
       }
 
       async function submit(event) {
@@ -1389,7 +1207,9 @@ window.__ModuleLoader__.load({
         const fields = {};
         if (!form.name.trim()) fields.name = '请输入名称。';
         if (!form.description.trim()) fields.description = '请输入描述。';
-        if (fields.name || fields.description) {
+        if (form.type === 'http' && !form.url.trim()) fields.url = '请输入 MCP 服务地址。';
+        if (form.type === 'stdio' && !form.command.trim()) fields.command = '请输入启动命令。';
+        if (fields.name || fields.description || fields.url || fields.command) {
           setFieldErrors(fields);
           return;
         }
@@ -1401,7 +1221,24 @@ window.__ModuleLoader__.load({
           name: form.name.trim(),
           version: form.version.trim() || '1.0',
           description: form.description.trim(),
+          type: form.type,
         };
+        if (form.type === 'http') {
+          payload.url = form.url.trim();
+          if (form.headers.trim()) {
+            const headers = parseJsonField(form.headers);
+            if (!headers) { setBusy(false); setFieldErrors({ headers: 'Headers 需为 JSON 对象。' }); return; }
+            payload.headers = headers;
+          }
+        } else {
+          payload.command = form.command.trim();
+          payload.args = form.args.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+          if (form.env.trim()) {
+            const env = parseJsonField(form.env);
+            if (!env) { setBusy(false); setFieldErrors({ env: '环境变量需为 JSON 对象。' }); return; }
+            payload.env = env;
+          }
+        }
         if (item) payload.id = item.id;
         else if (form.id.trim()) payload.id = form.id.trim();
         const result = await call(type, payload, requestIdRef.current);
@@ -1452,14 +1289,18 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'hive-field' },
-              h(FieldLabel, { htmlFor: 'hive-mcp-version' }, '版本'),
-              h('input', {
-                id: 'hive-mcp-version',
-                className: 'hive-input',
-                value: form.version,
-                maxLength: 20,
-                onChange: (event) => update('version', event.target.value),
-              }),
+              h(FieldLabel, { htmlFor: 'hive-mcp-type' }, '连接方式'),
+              h(
+                'select',
+                {
+                  id: 'hive-mcp-type',
+                  className: 'hive-select hive-selectBlock',
+                  value: form.type,
+                  onChange: (event) => update('type', event.target.value),
+                },
+                h('option', { value: 'http' }, 'HTTP（远程 MCP）'),
+                h('option', { value: 'stdio' }, 'stdio（本地进程）'),
+              ),
             ),
           ),
           h(
@@ -1469,142 +1310,276 @@ window.__ModuleLoader__.load({
             h('textarea', {
               id: 'hive-mcp-description',
               className: 'hive-textarea',
-              rows: 3,
+              rows: 2,
               value: form.description,
               onChange: (event) => update('description', event.target.value),
             }),
             h(FieldError, { message: fieldErrors.description }),
           ),
+          form.type === 'http'
+            ? h(
+                Fragment,
+                null,
+                h(
+                  'div',
+                  { className: 'hive-field' },
+                  h(FieldLabel, { htmlFor: 'hive-mcp-url' }, '服务地址'),
+                  h('input', {
+                    id: 'hive-mcp-url',
+                    className: 'hive-input',
+                    value: form.url,
+                    placeholder: 'https://example.com/mcp',
+                    onChange: (event) => update('url', event.target.value),
+                  }),
+                  h(FieldError, { message: fieldErrors.url }),
+                ),
+                h(
+                  'div',
+                  { className: 'hive-field' },
+                  h(FieldLabel, { htmlFor: 'hive-mcp-headers' }, 'Headers（可选，JSON）'),
+                  h('textarea', {
+                    id: 'hive-mcp-headers',
+                    className: 'hive-textarea',
+                    rows: 2,
+                    value: form.headers,
+                    placeholder: '{"Authorization": "Bearer ..."}',
+                    onChange: (event) => update('headers', event.target.value),
+                  }),
+                  h(FieldError, { message: fieldErrors.headers }),
+                ),
+              )
+            : h(
+                Fragment,
+                null,
+                h(
+                  'div',
+                  { className: 'hive-field' },
+                  h(FieldLabel, { htmlFor: 'hive-mcp-command' }, '启动命令'),
+                  h('input', {
+                    id: 'hive-mcp-command',
+                    className: 'hive-input',
+                    value: form.command,
+                    placeholder: 'npx',
+                    onChange: (event) => update('command', event.target.value),
+                  }),
+                  h(FieldError, { message: fieldErrors.command }),
+                ),
+                h(
+                  'div',
+                  { className: 'hive-field' },
+                  h(FieldLabel, { htmlFor: 'hive-mcp-args' }, '参数（每行一个）'),
+                  h('textarea', {
+                    id: 'hive-mcp-args',
+                    className: 'hive-textarea',
+                    rows: 2,
+                    value: form.args,
+                    placeholder: '-y\n@modelcontextprotocol/server-github',
+                    onChange: (event) => update('args', event.target.value),
+                  }),
+                ),
+                h(
+                  'div',
+                  { className: 'hive-field' },
+                  h(FieldLabel, { htmlFor: 'hive-mcp-env' }, '环境变量（可选，JSON）'),
+                  h('textarea', {
+                    id: 'hive-mcp-env',
+                    className: 'hive-textarea',
+                    rows: 2,
+                    value: form.env,
+                    placeholder: '{"GITHUB_TOKEN": "..."}',
+                    onChange: (event) => update('env', event.target.value),
+                  }),
+                  h(FieldError, { message: fieldErrors.env }),
+                ),
+              ),
         ),
       );
     }
 
-    function KnowledgeEntryDialog({ item, call, onClose, notify }) {
-      const [form, setForm] = useState(() => ({
-        id: item ? item.id : '',
-        name: item ? item.name : '',
-        description: item ? item.description : '',
-        content: item ? item.content : '',
-      }));
+    function McpJsonDialog({ call, onClose, notify }) {
+      const [text, setText] = useState('');
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
-      const [fieldErrors, setFieldErrors] = useState({});
-      const requestIdRef = useRef(null);
+      const [preview, setPreview] = useState(null);
 
-      function update(key, value) {
-        setForm((previous) => ({ ...previous, [key]: value }));
-        setFieldErrors((previous) => {
-          if (!previous[key]) return previous;
-          const next = { ...previous };
-          delete next[key];
-          return next;
-        });
+      function parseAndPreview(value) {
+        setText(value);
+        setError('');
+        if (!value.trim()) { setPreview(null); return; }
+        try {
+          const parsed = JSON.parse(value);
+          let names = [];
+          if (parsed && typeof parsed === 'object' && parsed.mcpServers && typeof parsed.mcpServers === 'object') {
+            names = Object.keys(parsed.mcpServers);
+          } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            names = [parsed.name || '(未命名)'];
+          } else if (Array.isArray(parsed)) {
+            names = parsed.map((x) => (x && x.name) || '(未命名)');
+          }
+          setPreview(names);
+        } catch {
+          setPreview(null);
+        }
       }
 
       async function submit(event) {
         event.preventDefault();
         if (busy) return;
-        const fields = {};
-        if (!form.name.trim()) fields.name = '请输入知识库名称。';
-        if (!form.description.trim()) fields.description = '请输入描述。';
-        if (fields.name || fields.description) {
-          setFieldErrors(fields);
-          return;
-        }
-        if (!requestIdRef.current) requestIdRef.current = uid();
+        if (!text.trim()) { setError('请粘贴 MCP 配置 JSON。'); return; }
         setBusy(true);
         setError('');
-        const type = item ? 'knowledge.update' : 'knowledge.create';
-        const payload = {
-          name: form.name.trim(),
-          description: form.description.trim(),
-          content: form.content.trim(),
-        };
-        if (item) payload.id = item.id;
-        else if (form.id.trim()) payload.id = form.id.trim();
-        const result = await call(type, payload, requestIdRef.current);
+        const result = await call('mcp.register', { configJson: text }, uid());
         setBusy(false);
         if (!result.ok) {
-          setError(result.error || '保存失败，请重试。');
-          if (result.fields) setFieldErrors(result.fields);
+          setError(result.error || '注册失败，请检查 JSON 格式。');
           return;
         }
-        notify(item ? `已更新知识库「${form.name.trim()}」` : `已新增知识库「${form.name.trim()}」`);
+        const names = (result.value.items || []).map((item) => item.name).join('、');
+        notify(`已注册 MCP：${names}${result.value.errors && result.value.errors.length ? `（部分失败：${result.value.errors.join('；')}）` : ''}`);
         onClose();
       }
 
       return h(
         Dialog,
         {
-          title: item ? '编辑知识库' : '新增知识库',
+          title: '从 JSON 配置注册 MCP',
+          subtitle: '粘贴 MCP 服务配置，支持 mcpServers 标准格式',
           onClose,
           footer: h(
             Fragment,
             null,
             h('span', { className: 'hive-spacer' }),
             h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
-            h('button', { type: 'submit', form: 'hive-kb-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : '保存'),
+            h('button', { type: 'submit', form: 'hive-mcp-json-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '注册中…' : '注册'),
           ),
         },
         h(
           'form',
-          { id: 'hive-kb-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          { id: 'hive-mcp-json-form', className: 'hive-form', onSubmit: submit, noValidate: true },
           h(FormError, { message: error }),
           h(
             'div',
             { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-kb-name' }, '名称'),
-            h('input', {
-              id: 'hive-kb-name',
-              className: 'hive-input',
-              value: form.name,
-              maxLength: 60,
-              autoFocus: true,
-              onChange: (event) => update('name', event.target.value),
-            }),
-            h(FieldError, { message: fieldErrors.name }),
-          ),
-          h(
-            'div',
-            { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-kb-desc' }, '描述'),
-            h('input', {
-              id: 'hive-kb-desc',
-              className: 'hive-input',
-              value: form.description,
-              maxLength: 300,
-              onChange: (event) => update('description', event.target.value),
-            }),
-            h(FieldError, { message: fieldErrors.description }),
-          ),
-          h(
-            'div',
-            { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-kb-content' }, '内容'),
+            h(FieldLabel, { htmlFor: 'hive-mcp-json' }, '配置 JSON'),
             h('textarea', {
-              id: 'hive-kb-content',
-              className: 'hive-textarea',
-              rows: 5,
-              value: form.content,
-              placeholder: '知识库内容',
-              onChange: (event) => update('content', event.target.value),
+              id: 'hive-mcp-json',
+              className: 'hive-textarea hive-promptBox',
+              rows: 10,
+              value: text,
+              placeholder: MCP_JSON_EXAMPLE,
+              onChange: (event) => parseAndPreview(event.target.value),
             }),
-            h(FieldError, { message: fieldErrors.content }),
+            preview
+              ? h('p', { className: 'hive-formNote' }, `识别到 ${preview.length} 个 MCP：${preview.join('、')}`)
+              : h('p', { className: 'hive-formNote' }, '支持 {"mcpServers":{"name":{type,url,command,args,env,headers,description}}} 或单个服务对象。'),
           ),
         ),
       );
     }
 
-    const SKILL_CREATE_PROMPT = [
-      '请在当前 DSH 工作区的 skills 目录下新建一个 Skill：',
-      '',
-      '1. 先确定 skill 的 name（短横线命名，如 code-review）、when（什么时候用）、description（做什么）。',
-      '2. 创建目录 <skill-name>/SKILL.md，frontmatter 包含 name、description、when 三个字段，正文写清楚工作流程、输出格式与约束。',
-      '3. 如果 skill 需要脚本或参考资料，在目录下建 scripts/、references/ 等子目录并放好文件，在 SKILL.md 中引用这些路径。',
-      '4. 完成后把改动清单（新建了哪些文件）列出来。',
-      '',
-      '如果你需要我补充具体要求，请先提问；否则按上面的结构直接创建。',
-    ].join('\n');
+    const KB_ALLOWED_EXT = ['pdf', 'doc', 'docx', 'md', 'markdown', 'pptx'];
+
+    function KnowledgeUploadDialog({ call, onClose, notify }) {
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [result, setResult] = useState(null);
+      const fileRef = useRef(null);
+
+      async function pickFile(event) {
+        const file = event.target.files && event.target.files[0];
+        if (!file) return;
+        const ext = (file.name.split('.').pop() || '').toLowerCase();
+        if (!KB_ALLOWED_EXT.includes(ext)) {
+          setError(`不支持的文件格式「.${ext}」。仅支持 PDF、Word（doc/docx）、Markdown（md）、PPTX。`);
+          setResult(null);
+          if (fileRef.current) fileRef.current.value = '';
+          return;
+        }
+        setError('');
+        setBusy(true);
+        setResult(null);
+        try {
+          const form = new FormData();
+          form.append('file', file);
+          const response = await fetch(`${ACTION_URL.replace(/action$/, '')}upload`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'x-dsh-hive-request': '1' },
+            body: form,
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || `上传失败（HTTP ${response.status}）。`);
+          }
+          const saved = await call('knowledge.import', {
+            fileName: file.name,
+            content: body.value.text,
+            chunks: body.value.chunkPreview,
+          }, uid());
+          if (!saved.ok) throw new Error(saved.error || '保存知识库失败。');
+          setResult({ name: saved.value.item.name, chars: body.value.chars, chunks: body.value.chunks });
+          notify(`已上传并生成知识库「${saved.value.item.name}」，切分为 ${body.value.chunks} 个片段。`);
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : '上传失败，请重试。');
+        } finally {
+          setBusy(false);
+        }
+      }
+
+      return h(
+        Dialog,
+        {
+          title: '上传知识库文件',
+          subtitle: '仅支持 PDF、Word（doc/docx）、Markdown、PPTX；上传后自动解析并向量化',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '关闭'),
+          ),
+        },
+        h(
+          'div',
+          { className: 'hive-form' },
+          error ? h(FormError, { message: error }) : null,
+          h(
+            'input',
+            {
+              ref: fileRef,
+              id: 'hive-kb-upload',
+              type: 'file',
+              className: 'hive-fileInput',
+              accept: '.pdf,.doc,.docx,.md,.markdown,.pptx',
+              onChange: pickFile,
+            },
+          ),
+          h(
+            'div',
+            { className: 'hive-kbUploadBox' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'hive-btn hive-btn--primary',
+                disabled: busy,
+                onClick: () => fileRef.current && fileRef.current.click(),
+              },
+              busy ? '解析中…' : '选择文件',
+            ),
+            h('p', { className: 'hive-formNote' }, '支持 PDF、Word、Markdown、PPTX，上传后会自动切块并生成向量索引。'),
+          ),
+          result
+            ? h(
+                'p',
+                { className: 'hive-successNote' },
+                `已生成知识库「${result.name}」：${result.chars} 字，${result.chunks} 个向量片段。`,
+              )
+            : null,
+        ),
+      );
+    }
+
 
     function ResourceCenter({ kind, snapshot, query = '', call, notify, openSession }) {
       const isSkill = kind === 'skill';
@@ -1654,7 +1629,16 @@ window.__ModuleLoader__.load({
                 },
                 '新增 Skill',
               )
-            : null,
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--sm hive-pageAction',
+                  onClick: () => setDialog({ kind: 'register' }),
+                  title: '粘贴 MCP 服务配置 JSON 注册',
+                },
+                '从 JSON 注册',
+              ),
           h(
             'button',
             {
@@ -1687,6 +1671,9 @@ window.__ModuleLoader__.load({
                   h('code', { className: 'hive-mono hive-resourceId' }, entry.id),
                   isSkill && entry.when
                     ? h('p', { className: 'hive-resourceWhen' }, h('b', null, 'when '), entry.when)
+                    : null,
+                  !isSkill && entry.type
+                    ? h('p', { className: 'hive-resourceWhen' }, h('b', null, entry.type), entry.url ? entry.url : (entry.command ? entry.command : ''))
                     : null,
                   h('p', { className: 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
                   isSkill && Array.isArray(entry.files) && entry.files.length > 0
@@ -1741,15 +1728,22 @@ window.__ModuleLoader__.load({
                 notify,
                 onClose: () => setDialog(null),
               })
-            : h(McpEntryDialog, {
-                item: dialog.kind === 'edit' ? dialog.item : null,
-                call,
-                notify,
-                onClose: () => setDialog(null),
-              })
+            : dialog.kind === 'register'
+              ? h(McpJsonDialog, {
+                  call,
+                  notify,
+                  onClose: () => setDialog(null),
+                })
+              : h(McpEntryDialog, {
+                  item: dialog.kind === 'edit' ? dialog.item : null,
+                  call,
+                  notify,
+                  onClose: () => setDialog(null),
+                })
           : null,
       );
     }
+
 
 
     function KnowledgeCenter({ snapshot, query = '', call, notify }) {
@@ -1777,9 +1771,9 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               className: 'hive-btn hive-btn--primary hive-btn--sm hive-pageAction',
-              onClick: () => setDialog({ kind: 'create' }),
+              onClick: () => setDialog({ kind: 'upload' }),
             },
-            '新增知识库',
+            '上传文件',
           ),
         ),
         items.length === 0
@@ -1804,6 +1798,9 @@ window.__ModuleLoader__.load({
                     h('h3', { className: 'hive-resourceName' }, entry.name),
                   ),
                   h('p', { className: 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
+                  entry.fileName
+                    ? h('p', { className: 'hive-resourceWhen' }, h('b', null, entry.fileType || 'file'), `${entry.fileName} · ${(entry.chunks || []).length} 个片段`)
+                    : null,
                   entry.content
                     ? h('p', { className: 'hive-resourceContent' }, entry.content)
                     : null,
@@ -1842,12 +1839,14 @@ window.__ModuleLoader__.load({
               }),
             ),
         dialog
-          ? h(KnowledgeEntryDialog, {
-              item: dialog.kind === 'edit' ? dialog.item : null,
-              call,
-              notify,
-              onClose: () => setDialog(null),
-            })
+          ? dialog.kind === 'upload'
+            ? h(KnowledgeUploadDialog, { call, notify, onClose: () => setDialog(null) })
+            : h(KnowledgeEntryDialog, {
+                item: dialog.kind === 'edit' ? dialog.item : null,
+                call,
+                notify,
+                onClose: () => setDialog(null),
+              })
           : null,
       );
     }
@@ -4227,7 +4226,8 @@ window.__ModuleLoader__.load({
     .hive-resourceWhen b { color: var(--hive-ink-lit); font-weight: 650; margin-right: 4px; }
     .hive-resourceFiles { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
     .hive-fileChip { padding: 2px 7px; border: 1px solid var(--hive-line); border-radius: 6px; background: var(--hive-surface); color: var(--hive-muted); font-family: Consolas, "SFMono-Regular", monospace; font-size: 11px; }
-    .hive-filePick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .hive-kbUploadBox { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px; border: 1px dashed var(--hive-line-strong); border-radius: 12px; }
+        .hive-filePick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .hive-fileInput { display: none; }
     .hive-fileHint { color: var(--hive-muted); font-size: 12px; }
     .hive-resourceDesc { margin: 10px 0 0 !important; color: var(--hive-text); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
