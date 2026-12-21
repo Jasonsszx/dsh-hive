@@ -865,7 +865,7 @@ window.__ModuleLoader__.load({
             className: 'hive-textarea',
             rows: 3,
             value: form.description,
-            placeholder: '描述这个 Agent 什么时候唤起、可以做什么',
+            placeholder: '这个 Agent 是做什么的、什么时候用它',
             onChange: (event) => update('description', event.target.value),
           }),
           h(FieldError, { id: 'hive-agent-description-error', message: fieldErrors.description }),
@@ -1058,9 +1058,6 @@ window.__ModuleLoader__.load({
     function ExpertCard({ agent, tasks, snapshot, onEdit, onView, onClaims }) {
       const catalogs = snapshot.catalogs || {};
       const owned = tasks.filter((task) => task.claimedBy === agent.id);
-      const unaccepted = owned.filter((task) => task.status === 'working' || task.status === 'review').length;
-      const chips = [];
-      if (agent.description) chips.push(agent.description);
       return h(
         'article',
         {
@@ -1088,11 +1085,6 @@ window.__ModuleLoader__.load({
               h('h3', { className: 'hive-agentRole' }, agent.role),
             ),
           ),
-          h(
-            'div',
-            { className: 'hive-agentTopRight', onClick: (event) => event.stopPropagation() },
-            h('small', { className: 'hive-ver', title: `配置版本 v${agent.version}` }, `v${agent.version}`),
-          ),
         ),
         h(
           'div',
@@ -1104,39 +1096,6 @@ window.__ModuleLoader__.load({
         agent.description
           ? h('p', { className: 'hive-agentPrompt' }, agent.description)
           : h('p', { className: 'hive-agentPrompt hive-agentPrompt--empty' }, '尚未填写能力介绍'),
-        (agent.whenToUse || agent.canDo)
-          ? h(
-              'div',
-              { className: 'hive-agentFacts' },
-              agent.whenToUse
-                ? h(
-                    'span',
-                    { className: 'hive-fact', title: agent.whenToUse },
-                    h('b', null, '唤起'),
-                    agent.whenToUse,
-                  )
-                : null,
-              agent.canDo
-                ? h(
-                    'span',
-                    { className: 'hive-fact', title: agent.canDo },
-                    h('b', null, '能做'),
-                    agent.canDo,
-                  )
-                : null,
-            )
-          : null,
-        h(
-          'div',
-          { className: 'hive-caps' },
-          h('span', { title: 'Skills 数量' }, `Skills ${(agent.skills || []).length}`),
-          h('span', { title: 'MCPs 数量' }, `MCPs ${(agent.mcps || []).length}`),
-          h(
-            'span',
-            { title: '知识库条目' },
-            (agent.knowledgeItems || []).length ? `知识库 ${(agent.knowledgeItems || []).length}` : (agent.knowledge ? '知识库' : '知识库 0'),
-          ),
-        ),
         h(
           'div',
           { className: 'hive-agentFoot' },
@@ -1144,14 +1103,14 @@ window.__ModuleLoader__.load({
             'button',
             {
               type: 'button',
-              className: 'hive-linkbtn',
+              className: 'hive-agentStat',
               onClick: (event) => {
                 event.stopPropagation();
                 onClaims(agent.id);
               },
-              'aria-label': `查看 ${agent.name} 的认领清单：已认领 ${owned.length} 项，未验收 ${unaccepted} 项`,
+              'aria-label': `查看 ${agent.name} 的任务`,
             },
-            `已认领 ${owned.length} · 未验收 ${unaccepted} →`,
+            `已验收 ${owned.filter((t) => t.status === 'accepted').length} 个任务`,
           ),
           h(
             'div',
@@ -1224,7 +1183,7 @@ window.__ModuleLoader__.load({
         Dialog,
         {
           title: agent.name,
-          subtitle: `${agent.role} · ${agent.category || '通用'} · v${agent.version}`,
+          subtitle: `${agent.role} · ${agent.category || '通用'}`,
           onClose,
           wide: true,
           footer: h(
@@ -1258,12 +1217,6 @@ window.__ModuleLoader__.load({
               ),
               h('p', { className: 'hive-expertDesc' }, agent.description || '（未填写能力介绍）'),
             ),
-          ),
-          h(
-            'div',
-            { className: 'hive-truthGrid' },
-            fieldBlock('什么情况下唤起', agent.whenToUse),
-            fieldBlock('可以做什么', agent.canDo),
           ),
           h(
             'div',
@@ -1342,7 +1295,7 @@ window.__ModuleLoader__.load({
       const needle = query.trim().toLowerCase();
       const matches = (agent) => {
         if (!needle) return true;
-        return [agent.name, agent.role, agent.category, agent.description, agent.prompt, agent.whenToUse, agent.canDo, ...(agent.tags || [])]
+        return [agent.name, agent.role, agent.category, agent.description, agent.prompt, ...(agent.tags || [])]
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
@@ -1409,8 +1362,6 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'hive-builtinFields' },
-                  h('span', null, h('b', null, '唤起 '), expert.whenToUse || '—'),
-                  h('span', null, h('b', null, '能做 '), expert.canDo || '—'),
                 ),
                 h(
                   'div',
@@ -1463,7 +1414,7 @@ window.__ModuleLoader__.load({
               {
                 icon: h(HiveMark, { size: 34 }),
                 title: '还没有 Agent',
-                description: '创建第一个 Agent，配置名称、什么时候唤起、可以做什么、Skills 与 MCPs、知识库和系统提示词。',
+                description: '创建第一个 Agent，配置名称、描述、Skills 与 MCPs、知识库和系统提示词。',
               },
               h(
                 'button',
@@ -3167,7 +3118,7 @@ window.__ModuleLoader__.load({
                   { className: 'hive-sub' },
                   `共 ${activeAgents.length} 个 Agent`,
                   h('span', { className: 'hive-subSep' }, '/'),
-                  '名称、何时唤起、可以做什么、Skills 与 MCPs、知识库和系统提示词',
+                  '名称、描述、Skills 与 MCPs、知识库和系统提示词',
                 )
               : null,
             page === 0
@@ -3418,12 +3369,13 @@ window.__ModuleLoader__.load({
     .hive-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
     .hive-agent { display: flex; flex-direction: column; min-width: 0; padding: 20px 22px 16px; border: 1px solid var(--hive-line); border-radius: 14px; background: var(--hive-surface); }
     .hive-agentName { font-size: 19px; font-weight: 650; letter-spacing: -.3px; line-height: 1.3; overflow-wrap: anywhere; }
-    .hive-ver { color: var(--hive-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
     .hive-agentRole { margin: 3px 0 0 !important; font-size: 12.5px; font-weight: 500; color: var(--hive-muted); }
     .hive-agentPrompt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 12px 0 0 !important; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
     .hive-caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
     .hive-caps span { padding: 3px 9px; border-radius: 7px; background: color-mix(in srgb, var(--hive-ink) 9%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
     .hive-agentFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
+.hive-agentStat { border: 0; background: transparent; padding: 0; color: var(--hive-muted); font-size: 12px; cursor: pointer; }
+.hive-agentStat:hover { color: var(--hive-ink-lit); }
 
     /* -------- agent center -------- */
     .hive-subTabs { display: flex; align-items: center; gap: 4px; margin: 0 0 18px; padding: 4px; width: fit-content; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface-2); }
@@ -3448,13 +3400,12 @@ window.__ModuleLoader__.load({
     .hive-catTab:hover { border-color: color-mix(in srgb, var(--hive-ink) 40%, var(--hive-line)); color: var(--hive-text); background: color-mix(in srgb, var(--hive-ink) 4%, var(--hive-surface)); }
     .hive-catTab.is-on { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--hive-ink) 30%, transparent); }
     .hive-catTab.is-on .hive-count { background: rgba(255,255,255,.22); color: #fff; }
-    .hive-agentHead { display: flex; align-items: center; gap: 11px; min-width: 0; }
     .hive-agentHeadText { min-width: 0; }
-    .hive-agentTopRight { display: flex; align-items: center; gap: 7px; flex: none; }
       display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
       border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--hive-muted);
       font-size: 13px; line-height: 1; cursor: pointer;
     }
+    .hive-agentHead { display: flex; align-items: center; gap: 11px; min-width: 0; }
     .hive-agentCard { cursor: pointer; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
     .hive-agentCard:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--hive-ink) 36%, var(--hive-line)); box-shadow: 0 10px 26px -14px rgba(16, 46, 34, .32); }
     .hive-agentCard:focus-visible { outline: 2px solid var(--hive-focus); outline-offset: 2px; }
@@ -3495,9 +3446,6 @@ window.__ModuleLoader__.load({
     .hive-expertEvents b { font-size: 12.5px; font-weight: 650; }
     .hive-expertEvents p { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
     .hive-note { margin-top: 10px; color: var(--hive-muted); font-size: 12px; }
-    .hive-agentFacts { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
-    .hive-fact { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 10px; border: 1px solid var(--hive-line); border-radius: 9px; background: var(--hive-surface-2); color: var(--hive-muted); font-size: 12px; }
-    .hive-fact b { margin-right: 6px; color: var(--hive-ink-lit); font-weight: 650; }
     .hive-agentPrompt--empty { color: var(--hive-muted); font-style: italic; }
     @media (max-width: 1100px) {
       .hive-builtinGrid { grid-template-columns: 1fr; }

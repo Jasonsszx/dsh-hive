@@ -545,30 +545,20 @@ test('新字段：何时唤起、可以做什么、知识库说明与条目会�
       name: '知识库专家',
       role: '研究',
       prompt: '你是知识库专家。',
-      whenToUse: '需要行业资料整理时',
-      canDo: '收集资料、整理证据链',
       knowledge: '行业报告库与竞品数据库',
       knowledgeItems: ['行业报告库', '竞品数据库', ' 行业报告库 '],
     });
     const agent = created.agent;
-    assert.equal(agent.whenToUse, '需要行业资料整理时');
-    assert.equal(agent.canDo, '收集资料、整理证据链');
     assert.equal(agent.knowledge, '行业报告库与竞品数据库');
     assert.deepEqual(agent.knowledgeItems, ['行业报告库', '竞品数据库']);
     const edited = t.store.applyAction('agent.update', {
       id: agent.id, expectedVersion: agent.version,
       name: agent.name, role: agent.role, prompt: agent.prompt,
-      whenToUse: '改为：需要指标分析时',
-      canDo: '写查询并解读结果',
       knowledge: '指标字典',
       knowledgeItems: '指标字典\n数据表结构',
     });
-    assert.equal(edited.agent.whenToUse, '改为：需要指标分析时');
-    assert.equal(edited.agent.canDo, '写查询并解读结果');
     assert.deepEqual(edited.agent.knowledgeItems, ['指标字典', '数据表结构']);
     const legacy = t.store.applyAction('agent.create', { name: '旧字段专家', role: '角色', prompt: '提示词' }).agent;
-    assert.equal(legacy.whenToUse, '');
-    assert.equal(legacy.canDo, '');
     assert.equal(legacy.knowledge, '');
     assert.deepEqual(legacy.knowledgeItems, []);
     const tooMany = Array.from({ length: 40 }, (_, i) => `条目${i}`).join('\n');
