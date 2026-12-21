@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     const STATUS_COLOR = ['#8a9591', '#5476c8', '#c28c35', '#238763'];
     const PRIORITY_LABEL = { high: '高', medium: '中', low: '低' };
     const PRIORITY_COLOR = { high: '#d0664f', medium: '#b59453', low: '#81938b' };
-    const PAGE_TITLES = ['共享任务板', '专家中心', '认领清单'];
+    const PAGE_TITLES = ['共享任务板', 'Agent 中心', '认领清单'];
     const SNAPSHOT_URL = '/__dsh-hive/snapshot';
     const TASK_URL = '/__dsh-hive/task';
     const AGENT_URL = '/__dsh-hive/agent';
@@ -468,7 +468,7 @@ window.__ModuleLoader__.load({
 
       return h(
         Dialog,
-        { title: forAgent ? `登记任务 · ${forAgent}` : '登记任务', subtitle: forAgent ? '已召唤该专家，填写任务后由它来认领执行' : undefined, onClose, footer },
+        { title: forAgent ? `登记任务 · ${forAgent}` : '登记任务', subtitle: forAgent ? '填写任务后由该 Agent 认领执行' : undefined, onClose, footer },
         h(
           'form',
           { id: 'hive-task-form', className: 'hive-form', onSubmit: submit, noValidate: true },
@@ -552,7 +552,15 @@ window.__ModuleLoader__.load({
 
 ﻿    // ------------------------------------------------------------ expert editor
 
-    function Avatar({ emoji = '🦉', color = '#2f7d62', size = 46, small = false }) {
+    function initialsOf(name) {
+      const text = String(name || '').trim();
+      if (!text) return 'A';
+      return text.slice(0, 2).toUpperCase();
+    }
+
+    /** 统一头像：有 emoji 显示 emoji，否则显示名称首字母。 */
+    function Avatar({ emoji, color = '#1b614b', size = 46, small = false, name = '' }) {
+      const glyph = emoji && String(emoji).trim() ? String(emoji).trim() : initialsOf(name);
       return h(
         'span',
         {
@@ -560,16 +568,16 @@ window.__ModuleLoader__.load({
           style: {
             width: `${size}px`,
             height: `${size}px`,
-            borderRadius: `${Math.round(size * 0.28)}px`,
-            background: `color-mix(in srgb, ${color} 14%, var(--hive-surface))`,
-            borderColor: `color-mix(in srgb, ${color} 32%, var(--hive-line))`,
-            fontSize: `${Math.round(size * 0.5)}px`,
+            borderRadius: `${Math.round(size * 0.3)}px`,
+            background: `color-mix(in srgb, ${color} 16%, var(--hive-surface))`,
+            borderColor: `color-mix(in srgb, ${color} 34%, var(--hive-line))`,
+            fontSize: `${Math.round(size * (glyph.length > 1 ? 0.34 : 0.5))}px`,
             lineHeight: `${size}px`,
             color,
           },
           'aria-hidden': 'true',
         },
-        emoji || '🦉',
+        glyph,
       );
     }
 
@@ -581,10 +589,14 @@ window.__ModuleLoader__.load({
       identity: '',
       domain: '',
       methodology: '',
+      whenToUse: '',
+      canDo: '',
+      knowledge: '',
+      knowledgeItems: '',
       prompt: '',
       tags: '',
-      emoji: '🦉',
-      color: '#2f7d62',
+      emoji: '📊',
+      color: '#1b614b',
       skills: [],
       tools: [],
       mcps: [],
@@ -597,15 +609,28 @@ window.__ModuleLoader__.load({
       identity: 'hive-agent-identity',
       domain: 'hive-agent-domain',
       methodology: 'hive-agent-methodology',
+      whenToUse: 'hive-agent-when',
+      canDo: 'hive-agent-cando',
+      knowledge: 'hive-agent-knowledge',
       prompt: 'hive-agent-prompt',
       tags: 'hive-agent-tags',
     };
 
-    /**
-     * 新建 / 编辑专家。initial 为预置专家时，表单按它的档案预填，保存时记录
-     * templateId 与「预置专家」来源。
-     */
-    function ExpertEditDialog({ snapshot, agentId, initial, call, onClose, notify, openClaims, onSummon }) {
+    function splitTags(text) {
+      return String(text || '')
+        .split(/[,，、\s]+/)
+        .map((t) => t.trim().replace(/^#/, ''))
+        .filter(Boolean);
+    }
+
+    function splitKnowledge(text) {
+      return String(text || '')
+        .split(/\r?\n/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+    }
+
+    function ExpertEditDialog({ snapshot, agentId, initial, call, onClose, notify, openClaims }) {
       const storedRef = useRef(null);
       if (storedRef.current === null && agentId) {
         storedRef.current = snapshot.agents.find((agent) => agent.id === agentId) || undefined;
@@ -625,10 +650,14 @@ window.__ModuleLoader__.load({
           identity: seed.identity || '',
           domain: seed.domain || '',
           methodology: seed.methodology || '',
+          whenToUse: seed.whenToUse || '',
+          canDo: seed.canDo || '',
+          knowledge: seed.knowledge || '',
+          knowledgeItems: Array.isArray(seed.knowledgeItems) ? seed.knowledgeItems.join('\n') : '',
           prompt: seed.prompt || '',
           tags: Array.isArray(seed.tags) ? seed.tags.join('、') : '',
-          emoji: seed.avatarEmoji || '🦉',
-          color: seed.avatarColor || '#2f7d62',
+          emoji: seed.avatarEmoji || '📊',
+          color: seed.avatarColor || '#1b614b',
           skills: [...(seed.skills || [])],
           tools: [...(seed.tools || [])],
           mcps: [...(seed.mcps || [])],
@@ -639,7 +668,7 @@ window.__ModuleLoader__.load({
       const [fieldErrors, setFieldErrors] = useState({});
       const [errorTaskIds, setErrorTaskIds] = useState(null);
       const [confirmDelete, setConfirmDelete] = useState(false);
-      const [section, setSection] = useState('profile');
+      const [section, setSection] = useState('basic');
       const versionRef = useRef(stored ? stored.version : null);
       const requestIdRef = useRef(null);
       const deleteRequestIdRef = useRef(null);
@@ -676,7 +705,7 @@ window.__ModuleLoader__.load({
         const name = form.name.trim();
         const role = form.role.trim();
         const prompt = form.prompt.trim();
-        if (!name) fields.name = '请输入专家名称。';
+        if (!name) fields.name = '请输入 Agent 名称。';
         else if (name.length > 60) fields.name = '名称不能超过 60 个字。';
         if (!role) fields.role = '请输入职称／角色。';
         else if (role.length > 60) fields.role = '职称不能超过 60 个字。';
@@ -685,12 +714,17 @@ window.__ModuleLoader__.load({
         if (form.identity.trim().length > 4000) fields.identity = '人设身份不能超过 4000 个字。';
         if (form.domain.trim().length > 4000) fields.domain = '擅长领域不能超过 4000 个字。';
         if (form.methodology.trim().length > 8000) fields.methodology = '工作方法不能超过 8000 个字。';
+        if (form.whenToUse.trim().length > 4000) fields.whenToUse = '何时唤起不能超过 4000 个字。';
+        if (form.canDo.trim().length > 4000) fields.canDo = '可以做什么不能超过 4000 个字。';
+        if (form.knowledge.trim().length > 4000) fields.knowledge = '知识库说明不能超过 4000 个字。';
+        if (splitKnowledge(form.knowledgeItems).some((t) => t.length > 200)) fields.knowledge = '每个知识库条目不能超过 200 个字。';
         if (Object.keys(fields).length > 0) {
           setFieldErrors(fields);
           setError('请检查标出的字段后再保存。');
           if (fields.prompt) setSection('prompt');
-          else if (fields.methodology) setSection('methodology');
-          else setSection('profile');
+          else if (fields.knowledge || fields.canDo || fields.whenToUse) setSection('abilities');
+          else if (fields.methodology) setSection('profile');
+          else setSection('basic');
           focusFieldForError(fields, EXPERT_FIELD_IDS);
           return;
         }
@@ -707,8 +741,12 @@ window.__ModuleLoader__.load({
           identity: form.identity.trim(),
           domain: form.domain.trim(),
           methodology: form.methodology.trim(),
+          whenToUse: form.whenToUse.trim(),
+          canDo: form.canDo.trim(),
+          knowledge: form.knowledge.trim(),
+          knowledgeItems: splitKnowledge(form.knowledgeItems),
           prompt,
-          tags: form.tags.split(/[,，、\s]+/).map((t) => t.trim()).filter(Boolean),
+          tags: splitTags(form.tags),
           avatarEmoji: form.emoji,
           avatarColor: form.color,
           skills: form.skills,
@@ -734,7 +772,7 @@ window.__ModuleLoader__.load({
           return;
         }
         versionRef.current = result.value.agent.version;
-        notify(stored ? '已保存专家配置，新版本对新认领生效。' : '已新增专家，可在列表中召唤。');
+        notify(stored ? '已保存 Agent 配置，新版本对新认领生效。' : '已新增 Agent。');
         onClose();
       }
 
@@ -756,20 +794,19 @@ window.__ModuleLoader__.load({
           if (result.taskIds) setErrorTaskIds(result.taskIds);
           return;
         }
-        notify('已删除专家，历史认领记录已保留。');
+        notify('已删除 Agent，历史认领记录已保留。');
         onClose();
       }
 
       const capabilityGroups = [
-        { key: 'skills', title: '可用 Skills', hint: '专业技能' },
-        { key: 'tools', title: '可用 Tools', hint: '内置工具' },
-        { key: 'mcps', title: '可用 MCPs', hint: '外部服务' },
+        { key: 'skills', title: 'Skills', hint: '专业技能' },
+        { key: 'mcps', title: 'MCPs', hint: '外部服务' },
       ];
 
       const tabs = [
-        { key: 'profile', label: '基本档案' },
-        { key: 'methodology', label: '工作方法' },
-        { key: 'abilities', label: '技能与工具' },
+        { key: 'basic', label: '基本信息' },
+        { key: 'profile', label: '人设与方法' },
+        { key: 'abilities', label: '能力与知识库' },
         { key: 'prompt', label: '系统提示词' },
       ];
 
@@ -777,7 +814,7 @@ window.__ModuleLoader__.load({
         ? h(
             Fragment,
             null,
-            h('span', { className: 'hive-confirmText' }, `删除专家 ${stored.name}？历史认领记录将保留。`),
+            h('span', { className: 'hive-confirmText' }, `删除 Agent ${stored.name}？历史认领记录将保留。`),
             h('span', { className: 'hive-spacer' }),
             h('button', { type: 'button', className: 'hive-btn', onClick: () => setConfirmDelete(false), disabled: busy }, '取消'),
             h('button', { type: 'button', className: 'hive-btn hive-btn--danger', onClick: remove, disabled: busy }, busy ? '删除中…' : '确认删除'),
@@ -794,7 +831,7 @@ window.__ModuleLoader__.load({
                     onClick: () => setConfirmDelete(true),
                     disabled: busy,
                   },
-                  '删除专家',
+                  '删除 Agent',
                 )
               : null,
             h('span', { className: 'hive-spacer' }),
@@ -802,11 +839,11 @@ window.__ModuleLoader__.load({
             h(
               'button',
               { type: 'submit', form: 'hive-agent-form', className: 'hive-btn hive-btn--primary', disabled: busy },
-              busy ? '保存中…' : stored ? '保存配置' : '创建专家',
+              busy ? '保存中…' : stored ? '保存配置' : '创建 Agent',
             ),
           );
 
-      const profileSection = h(
+      const basicSection = h(
         Fragment,
         null,
         h(
@@ -815,7 +852,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'hive-field' },
-            h(FieldLabel, { htmlFor: 'hive-agent-name' }, '专家名称'),
+            h(FieldLabel, { htmlFor: 'hive-agent-name' }, 'Agent 名称'),
             h('input', {
               id: 'hive-agent-name',
               className: 'hive-input',
@@ -849,31 +886,32 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'hive-avatarRow' },
-          h(Avatar, { emoji: form.emoji, color: form.color, size: 52 }),
+          h(Avatar, { emoji: form.emoji, color: form.color, size: 52, name: form.name }),
           h(
             'div',
             { className: 'hive-avatarPicks' },
             h(
               'div',
               { className: 'hive-emojiRow', role: 'group', 'aria-label': '选择头像图标' },
-              (catalogs.avatarEmojis || ['🦉']).map((emoji) =>
+              ['', ...(catalogs.avatarEmojis || ['📊'])].map((emoji) =>
                 h(
                   'button',
                   {
-                    key: emoji,
+                    key: emoji || 'none',
                     type: 'button',
-                    className: form.emoji === emoji ? 'hive-emoji is-on' : 'hive-emoji',
-                    'aria-pressed': String(form.emoji === emoji),
+                    title: emoji ? '使用图标' : '不设图标，显示名称首字母',
+                    className: (form.emoji || '') === emoji ? 'hive-emoji is-on' : 'hive-emoji',
+                    'aria-pressed': String((form.emoji || '') === emoji),
                     onClick: () => update('emoji', emoji),
                   },
-                  emoji,
+                  emoji || 'A',
                 ),
               ),
             ),
             h(
               'div',
               { className: 'hive-colorRow', role: 'group', 'aria-label': '选择头像底色' },
-              (catalogs.avatarColors || ['#2f7d62']).map((color) =>
+              (catalogs.avatarColors || ['#1b614b']).map((color) =>
                 h('button', {
                   key: color,
                   type: 'button',
@@ -923,13 +961,46 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-when' }, '什么时候唤起这个 Agent？'),
+          h('textarea', {
+            id: 'hive-agent-when',
+            className: 'hive-textarea',
+            rows: 2,
+            value: form.whenToUse,
+            placeholder: '描述适合交给它的任务场景，例如：需要代码评审或发布前把关时',
+            onChange: (event) => update('whenToUse', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-when-error', message: fieldErrors.whenToUse }),
+        ),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-cando' }, '这个 Agent 可以做什么？'),
+          h('textarea', {
+            id: 'hive-agent-cando',
+            className: 'hive-textarea',
+            rows: 2,
+            value: form.canDo,
+            placeholder: '写清能做的事、边界与不能做的事',
+            onChange: (event) => update('canDo', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-cando-error', message: fieldErrors.canDo }),
+        ),
+      );
+
+      const profileSection = h(
+        Fragment,
+        null,
+        h(
+          'div',
+          { className: 'hive-field' },
           h(FieldLabel, { htmlFor: 'hive-agent-description' }, '能力介绍'),
           h('textarea', {
             id: 'hive-agent-description',
             className: 'hive-textarea',
             rows: 2,
             value: form.description,
-            placeholder: '这位专家擅长什么、适合处理哪类任务（卡片上显示）',
+            placeholder: '一句话概括这位 Agent 擅长什么（卡片上显示）',
             onChange: (event) => update('description', event.target.value),
           }),
           h(FieldError, { id: 'hive-agent-description-error', message: fieldErrors.description }),
@@ -962,22 +1033,20 @@ window.__ModuleLoader__.load({
           }),
           h(FieldError, { id: 'hive-agent-domain-error', message: fieldErrors.domain }),
         ),
-      );
-
-      const methodologySection = h(
-        'div',
-        { className: 'hive-field' },
-        h(FieldLabel, { htmlFor: 'hive-agent-methodology' }, '工作方法'),
-        h('textarea', {
-          id: 'hive-agent-methodology',
-          className: 'hive-textarea',
-          rows: 7,
-          value: form.methodology,
-          placeholder: '这位专家拿到任务后的固定步骤、输出格式与约束，能举例最好',
-          onChange: (event) => update('methodology', event.target.value),
-        }),
-        h(FieldError, { id: 'hive-agent-methodology-error', message: fieldErrors.methodology }),
-        h('p', { className: 'hive-formNote' }, '工作方法会随专家配置保存，并在认领任务时一并写入快照，方便追溯当时的配置。'),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-methodology' }, '工作方法'),
+          h('textarea', {
+            id: 'hive-agent-methodology',
+            className: 'hive-textarea',
+            rows: 4,
+            value: form.methodology,
+            placeholder: '这位 Agent 拿到任务后的固定步骤、输出格式与约束',
+            onChange: (event) => update('methodology', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-methodology-error', message: fieldErrors.methodology }),
+        ),
       );
 
       const abilitiesSection = h(
@@ -1016,6 +1085,44 @@ window.__ModuleLoader__.load({
             ),
             h(FieldError, { message: fieldErrors[group.key] }),
           ),
+        ),
+        h(
+          'section',
+          { className: 'hive-capGroup' },
+          h(
+            'div',
+            { className: 'hive-capHead' },
+            h('b', null, '知识库'),
+            h('small', null, '这位 Agent 可参考的资料'),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-agent-knowledge' }, '知识库说明'),
+            h('textarea', {
+              id: 'hive-agent-knowledge',
+              className: 'hive-textarea',
+              rows: 2,
+              value: form.knowledge,
+              placeholder: '例如：指标字典、数据表结构、历史分析报告',
+              onChange: (event) => update('knowledge', event.target.value),
+            }),
+            h(FieldError, { id: 'hive-agent-knowledge-error', message: fieldErrors.knowledge }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-agent-knowledge-items' }, '知识库条目'),
+            h('textarea', {
+              id: 'hive-agent-knowledge-items',
+              className: 'hive-textarea',
+              rows: 3,
+              value: form.knowledgeItems,
+              placeholder: '每行一个条目，例如：\n指标字典\n数据表结构\n历史分析报告',
+              onChange: (event) => update('knowledgeItems', event.target.value),
+            }),
+          ),
+          h('p', { className: 'hive-formNote' }, '知识库条目会显示在 Agent 详情里，作为它可用的参考资料清单。'),
         ),
       );
 
@@ -1062,12 +1169,12 @@ window.__ModuleLoader__.load({
       return h(
         Dialog,
         {
-          title: stored ? '编辑专家' : '创建专家',
+          title: stored ? '编辑 Agent' : '创建 Agent',
           subtitle: stored
             ? `配置版本 v${stored.version} · 修改后对新认领生效`
             : seed
-              ? `基于预置专家「${seed.name}」创建，可继续调整`
-              : '像 WorkBuddy 专家一样，用人设 + 方法论 + 工具链描述一位成员',
+              ? `基于预置模板「${seed.name}」创建，可继续调整`
+              : '用人设 + 方法论 + 工具链描述一位成员',
           onClose,
           footer,
           wide: true,
@@ -1095,7 +1202,7 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
-            { className: 'hive-tabs', role: 'tablist', 'aria-label': '专家配置分区' },
+            { className: 'hive-tabs', role: 'tablist', 'aria-label': 'Agent 配置分区' },
             tabs.map((tab) =>
               h(
                 'button',
@@ -1111,1150 +1218,41 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          section === 'basic' ? basicSection : null,
           section === 'profile' ? profileSection : null,
-          section === 'methodology' ? methodologySection : null,
           section === 'abilities' ? abilitiesSection : null,
           section === 'prompt' ? promptSection : null,
         ),
       );
     }
 
-    // ------------------------------------------------------- subagent sessions
-
-    function formatEpoch(ms, timeZone) {
-      if (ms === null || ms === undefined) return '—';
-      const date = new Date(ms);
-      if (Number.isNaN(date.getTime())) return '—';
-      return formatFull(date.toISOString(), timeZone);
-    }
-
-    function SubagentSessionsSection({ task, snapshot, call, openSession, onSuccess }) {
-      const timeZone = snapshot.workspace.timezone;
-      const [state, setState] = useState({
-        loading: true, error: '', items: [], available: true, message: '', total: 0,
-      });
-      const [activeId, setActiveId] = useState('');
-      const [transcript, setTranscript] = useState({ loading: false, error: '', data: null, id: '' });
-      const [linkBusyId, setLinkBusyId] = useState('');
-      const [linkError, setLinkError] = useState('');
-      const autoPicked = useRef(false);
-      const transcriptSeq = useRef(0);
-      const loadSeq = useRef(0);
-
-      const loadSessions = useCallback(async () => {
-        const seq = loadSeq.current + 1;
-        loadSeq.current = seq;
-        try {
-          const response = await fetch(`${SUBAGENTS_URL}?taskId=${encodeURIComponent(task.id)}`, {
-            credentials: 'same-origin',
-            cache: 'no-store',
-            headers: { accept: 'application/json' },
-          });
-          let body = null;
-          try {
-            body = await response.json();
-          } catch {
-            body = null;
-          }
-          if (seq !== loadSeq.current) return;
-          if (!response.ok || !body || body.ok !== true) {
-            throw new Error(body?.error || '读取子智能体会话失败。');
-          }
-          const value = body.value || {};
-          setState({
-            loading: false,
-            error: '',
-            items: Array.isArray(value.items) ? value.items : [],
-            available: value.available !== false,
-            message: value.message || '',
-            total: value.totalSubagentSessions || 0,
-          });
-        } catch (error) {
-          if (seq !== loadSeq.current) return;
-          setState((previous) => ({
-            ...previous,
-            loading: false,
-            error: error instanceof Error ? error.message : '读取子智能体会话失败。',
-          }));
-        }
-      }, [task.id]);
-
-      useEffect(() => {
-        loadSessions();
-      }, [loadSessions, task.version]);
-
-      useEffect(() => {
-        if (autoPicked.current || state.loading || state.error || !state.available) return;
-        const items = state.items;
-        if (!items.length) return;
-        autoPicked.current = true;
-        const preferred = items.find((item) => item.linked)
-          || items.find((item) => item.matched)
-          || items[0];
-        if (preferred) setActiveId(preferred.id);
-      }, [state]);
-
-      const loadTranscript = useCallback(async (id) => {
-        const seq = transcriptSeq.current + 1;
-        transcriptSeq.current = seq;
-        setTranscript({ loading: true, error: '', data: null, id });
-        try {
-          const response = await fetch(`${SESSION_URL}?id=${encodeURIComponent(id)}`, {
-            credentials: 'same-origin',
-            cache: 'no-store',
-            headers: { accept: 'application/json' },
-          });
-          let body = null;
-          try {
-            body = await response.json();
-          } catch {
-            body = null;
-          }
-          if (seq !== transcriptSeq.current) return;
-          if (!response.ok || !body || body.ok !== true) {
-            throw new Error(body?.error || '读取子智能体会话失败。');
-          }
-          setTranscript({ loading: false, error: '', data: body.value, id });
-        } catch (error) {
-          if (seq !== transcriptSeq.current) return;
-          setTranscript({
-            loading: false,
-            error: error instanceof Error ? error.message : '读取子智能体会话失败。',
-            data: null,
-            id,
-          });
-        }
-      }, []);
-
-      useEffect(() => {
-        if (activeId) loadTranscript(activeId);
-      }, [activeId, loadTranscript]);
-
-      async function toggleLink(item) {
-        if (linkBusyId) return;
-        setLinkBusyId(item.id);
-        setLinkError('');
-        const result = await call(
-          item.linked ? 'task.unlinkSession' : 'task.linkSession',
-          { id: task.id, sessionId: item.id, sessionTitle: item.title, expectedVersion: task.version },
-          uid(),
-        );
-        setLinkBusyId('');
-        if (!result.ok) {
-          setLinkError(result.error || '关联子智能体会话失败，请重试。');
-          return;
-        }
-        onSuccess(item.linked ? '已取消关联子智能体会话。' : '已关联子智能体会话。');
-      }
-
-      function renderMessage(message) {
-        if (message.role === 'tool') {
-          return h(
-            'li',
-            { key: `ev-${message.seq}`, className: 'hive-smsg hive-smsg--tool' },
-            h(
-              'details',
-              { className: 'hive-toolCall' },
-              h(
-                'summary',
-                null,
-                h('span', { className: `hive-toolTag${message.isError ? ' is-error' : ''}` }, message.isError ? '工具 · 失败' : '工具'),
-                h('span', { className: 'hive-toolName' }, message.name),
-                h('time', null, formatEpoch(message.time, timeZone)),
-              ),
-              message.arguments
-                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-toolLabel' }, '调用参数'), h('pre', { className: 'hive-pre hive-toolPre' }, message.arguments))
-                : null,
-              message.result
-                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-toolLabel' }, '返回结果'), h('pre', { className: 'hive-pre hive-toolPre' }, message.result))
-                : null,
-              !message.arguments && !message.result
-                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-muted' }, '没有可显示的调用详情。'))
-                : null,
-            ),
-          );
-        }
-        const isUser = message.role === 'user';
-        return h(
-          'li',
-          { key: `ev-${message.seq}`, className: `hive-smsg ${isUser ? 'hive-smsg--user' : 'hive-smsg--assistant'}` },
-          h(
-            'div',
-            { className: 'hive-smsgHead' },
-            h('span', { className: 'hive-smsgRole' }, isUser ? '用户' : '助手'),
-            h('time', null, formatEpoch(message.time, timeZone)),
-          ),
-          h('p', { className: 'hive-smsgText' }, message.text),
-        );
-      }
-
-      const currentTranscript = transcript.id === activeId ? transcript : { loading: true, error: '', data: null, id: activeId };
-      const items = state.items;
-      const related = items.some((item) => item.linked || item.matched);
-
-      let bodyNode = null;
-      if (state.loading) {
-        bodyNode = h('div', { className: 'hive-subagentLoading' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在读取子智能体会话…');
-      } else if (state.error) {
-        bodyNode = h(
-          'div',
-          { className: 'hive-inlineWarn' },
-          h('span', null, state.error),
-          h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: loadSessions }, '重试'),
-        );
-      } else if (!state.available) {
-        bodyNode = h('div', { className: 'hive-emptyMini' }, state.message || '当前无法读取子智能体会话。');
-      } else if (items.length === 0) {
-        bodyNode = h(
-          'div',
-          { className: 'hive-emptyMini' },
-          '还没有子智能体会话。在 DSH 里通过 subagent 创建子智能体后，它的会话会出现在这里。',
-        );
-      } else {
-        bodyNode = h(
-          Fragment,
-          null,
-          !related
-            ? h(
-                'p',
-                { className: 'hive-subagentNote' },
-                '没有找到与任务编号或标题直接匹配的子智能体会话，下面显示本机最近的子智能体会话；你可以手动关联到当前任务。',
-              )
-            : null,
-          h(
-            'div',
-            { className: 'hive-sessionList' },
-            items.map((item) =>
-              h(
-                'div',
-                {
-                  key: item.id,
-                  className: `hive-sessionItem${item.id === activeId ? ' is-active' : ''}${item.linked ? ' is-linked' : ''}`,
-                },
-                h(
-                  'div',
-                  { className: 'hive-sessionMain' },
-                  h(
-                    'div',
-                    { className: 'hive-sessionTitleRow' },
-                    h('span', { className: 'hive-sessionGlyph', 'aria-hidden': 'true' }, '◈'),
-                    h('strong', { className: 'hive-sessionName' }, item.title),
-                    item.linked ? h('span', { className: 'hive-badge hive-badge--linked' }, '已关联') : null,
-                    item.matched ? h('span', { className: 'hive-badge hive-badge--matched' }, '匹配任务') : null,
-                    item.live ? h('span', { className: 'hive-badge' }, '运行中') : null,
-                  ),
-                  h(
-                    'div',
-                    { className: 'hive-sessionMeta' },
-                    h('span', null, '子智能体'),
-                    ' · ',
-                    formatEpoch(item.createdAt, timeZone),
-                    ' · ',
-                    h('span', { className: 'hive-mono', title: item.id }, `${String(item.id).slice(0, 8)}…`),
-                    item.cwd ? ` · ${item.cwd}` : '',
-                  ),
-                  item.summary ? h('p', { className: 'hive-sessionSummary' }, item.summary) : null,
-                ),
-                h(
-                  'div',
-                  { className: 'hive-sessionActions' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'hive-btn hive-btn--sm',
-                      'aria-expanded': item.id === activeId ? 'true' : 'false',
-                      onClick: () => setActiveId((current) => (current === item.id ? '' : item.id)),
-                    },
-                    item.id === activeId ? '收起会话' : '查看会话',
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: `hive-btn hive-btn--sm${item.linked ? ' hive-btn--dangerText' : ''}`,
-                      disabled: Boolean(linkBusyId),
-                      onClick: () => toggleLink(item),
-                    },
-                    linkBusyId === item.id ? '处理中…' : item.linked ? '取消关联' : '关联到任务',
-                  ),
-                  openSession
-                    ? h(
-                        'button',
-                        { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => openSession(item.id) },
-                        '在 DSH 打开',
-                      )
-                    : null,
-                ),
-              ),
-            ),
-          ),
-          linkError ? h('div', { className: 'hive-actionError', role: 'alert' }, linkError) : null,
-          activeId
-            ? currentTranscript.loading
-              ? h('div', { className: 'hive-subagentLoading' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载会话内容…')
-              : currentTranscript.error
-                ? h(
-                    'div',
-                    { className: 'hive-inlineWarn' },
-                    h('span', null, currentTranscript.error),
-                    h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => loadTranscript(activeId) }, '重试'),
-                  )
-                : currentTranscript.data
-                  ? h(
-                      'div',
-                      { className: 'hive-transcript', role: 'region', 'aria-label': `子智能体会话：${currentTranscript.data.title}` },
-                      h(
-                        'div',
-                        { className: 'hive-transcriptHead' },
-                        h(
-                          'div',
-                          { className: 'hive-transcriptHeading' },
-                          h('strong', null, currentTranscript.data.title),
-                          h('span', { className: 'hive-transcriptMeta' }, `子智能体会话 · ${String(currentTranscript.data.id).slice(0, 8)}…`),
-                        ),
-                        h(
-                          'div',
-                          { className: 'hive-transcriptActions' },
-                          h(
-                            'button',
-                            { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => loadTranscript(activeId) },
-                            '刷新会话',
-                          ),
-                          openSession
-                            ? h(
-                                'button',
-                                { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => openSession(currentTranscript.data.id) },
-                                '在 DSH 打开',
-                              )
-                            : null,
-                        ),
-                      ),
-                      currentTranscript.data.messages.length === 0
-                        ? h('div', { className: 'hive-emptyMini' }, '这个子智能体会话还没有可显示的用户或助手消息。')
-                        : h('ol', { className: 'hive-sessionMsgs' }, currentTranscript.data.messages.map(renderMessage)),
-                      currentTranscript.data.truncated
-                        ? h(
-                            'div',
-                            { className: 'hive-transcriptFoot' },
-                            `共 ${currentTranscript.data.totalEntries} 条记录，仅显示 ${currentTranscript.data.shownEntries} 条。`,
-                          )
-                        : null,
-                    )
-                  : null
-            : null,
-        );
-      }
-
-      return h(
-        'section',
-        { className: 'hive-subagentSection', 'aria-label': '子智能体会话' },
-        h(
-          'div',
-          { className: 'hive-subagentHead' },
-          h('h3', { className: 'hive-subagentTitle' }, '子智能体会话'),
-          h(
-            'div',
-            { className: 'hive-subagentHeadRight' },
-            h('span', { className: 'hive-subagentHint' }, state.loading ? '读取中…' : '来自 DSH 真实子智能体'),
-            h('button', { type: 'button', className: 'hive-btn hive-btn--ghost hive-btn--sm', onClick: loadSessions, disabled: state.loading }, '刷新'),
-          ),
-        ),
-        bodyNode,
-      );
-    }
-
-    // ------------------------------------------------------------ task detail
-
-    function TaskDetailDialog({ taskId, snapshot, call, onClose, notify, openSession }) {
-      const [detail, setDetail] = useState(null);
-      const [loading, setLoading] = useState(true);
-      const [loadError, setLoadError] = useState('');
-      const [eventLimit, setEventLimit] = useState(50);
-      const [note, setNote] = useState('');
-      const [deliverable, setDeliverable] = useState('');
-      const [claimAgentId, setClaimAgentId] = useState('');
-      const [actionError, setActionError] = useState('');
-      const [successNote, setSuccessNote] = useState('');
-      const [pendingAction, setPendingAction] = useState('');
-      const [busy, setBusy] = useState(false);
-      const [releaseOpen, setReleaseOpen] = useState(false);
-      const [releaseReason, setReleaseReason] = useState('');
-      const loadSeq = useRef(0);
-      const lastAttemptRef = useRef(null);
-      const timeZone = snapshot.workspace.timezone;
-      const agents = snapshot.agents;
-      const activeAgents = agents.filter((agent) => !agent.deleted);
-      const agentMap = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
-
-      const loadDetail = useCallback(async () => {
-        const seq = loadSeq.current + 1;
-        loadSeq.current = seq;
-        try {
-          const response = await fetch(`${TASK_URL}?id=${encodeURIComponent(taskId)}&limit=${eventLimit}`, {
-            credentials: 'same-origin',
-            cache: 'no-store',
-            headers: { accept: 'application/json' },
-          });
-          let body = null;
-          try {
-            body = await response.json();
-          } catch {
-            body = null;
-          }
-          if (seq !== loadSeq.current) return;
-          if (!response.ok || !body || body.ok !== true) {
-            throw new Error(body?.error || '加载任务详情失败。');
-          }
-          setDetail(body.value);
-          setLoadError('');
-        } catch (error) {
-          if (seq !== loadSeq.current) return;
-          setLoadError(error instanceof Error ? error.message : '加载任务详情失败。');
-        } finally {
-          if (seq === loadSeq.current) setLoading(false);
-        }
-      }, [taskId, eventLimit]);
-
-      useEffect(() => {
-        loadDetail();
-      }, [loadDetail, snapshot.revision]);
-
-      const status = detail?.task.status;
-      useEffect(() => {
-        setNote('');
-        setDeliverable('');
-        setActionError('');
-        setReleaseOpen(false);
-        setReleaseReason('');
-        setClaimAgentId('');
-      }, [status]);
-
-      useEffect(() => {
-        if (!successNote) return undefined;
-        const timer = setTimeout(() => setSuccessNote(''), 4500);
-        return () => clearTimeout(timer);
-      }, [successNote]);
-
-      async function sendAction(type, payload, successMessage) {
-        if (busy || !detail) return false;
-        const task = detail.task;
-        const fullPayload = { ...payload, id: task.id, expectedVersion: task.version };
-        const key = `${type}|${JSON.stringify(fullPayload)}`;
-        const last = lastAttemptRef.current;
-        const requestId = last && last.key === key && last.uncertain ? last.requestId : uid();
-        lastAttemptRef.current = { key, requestId, uncertain: false };
-        setBusy(true);
-        setPendingAction(type);
-        setActionError('');
-        setSuccessNote('');
-        const result = await call(type, fullPayload, requestId);
-        setBusy(false);
-        setPendingAction('');
-        if (!result.ok) {
-          lastAttemptRef.current.uncertain = result.code === 'NETWORK';
-          setActionError(result.error || '操作失败，请重试。');
-          return false;
-        }
-        lastAttemptRef.current = null;
-        if (result.value && result.value.task) {
-          setDetail((previous) => (previous ? { ...previous, task: result.value.task } : previous));
-        }
-        setNote('');
-        setDeliverable('');
-        setReleaseOpen(false);
-        setReleaseReason('');
-        setSuccessNote(successMessage);
-        return true;
-      }
-
-      async function claim() {
-        if (!claimAgentId) {
-          setActionError('请先选择一个 Agent 身份。');
-          return;
-        }
-        const agent = agentMap.get(claimAgentId);
-        const ok = await sendAction('task.claim', { agentId: claimAgentId }, `${agent ? agent.name : 'Agent'} 已认领任务。`);
-        if (ok) setClaimAgentId('');
-      }
-
-      async function appendRecord() {
-        if (!detail) return;
-        const text = note.trim();
-        if (!text) {
-          setActionError('请填写执行记录。');
-          return;
-        }
-        await sendAction('task.append', { agentId: detail.task.claimedBy, text }, '已追加执行记录。');
-      }
-
-      async function submitResult() {
-        if (!detail) return;
-        const text = deliverable.trim();
-        if (!text) {
-          setActionError('请填写交付成果。');
-          return;
-        }
-        await sendAction('task.submit', { agentId: detail.task.claimedBy, text }, '已提交，等待管理员验收。');
-      }
-
-      async function acceptTask() {
-        if (!detail) return;
-        const comment = note.trim();
-        if (!comment) {
-          setActionError('请填写验收意见。');
-          return;
-        }
-        await sendAction('task.accept', { comment }, '已验收通过。');
-      }
-
-      async function returnTask() {
-        if (!detail) return;
-        const reason = note.trim();
-        if (!reason) {
-          setActionError('请填写退回原因。');
-          return;
-        }
-        await sendAction('task.return', { reason }, '已退回，任务回到执行中。');
-      }
-
-      async function heartbeat() {
-        if (!detail) return;
-        await sendAction('task.heartbeat', { agentId: detail.task.claimedBy }, '已刷新心跳。');
-      }
-
-      async function releaseTask() {
-        if (!detail) return;
-        const reason = releaseReason.trim();
-        if (!reason) {
-          setActionError('请填写释放原因。');
-          return;
-        }
-        await sendAction('task.release', { reason }, '已释放任务，回到待认领。');
-      }
-
-      if (!detail) {
-        return h(
-          Dialog,
-          { title: taskId, onClose, wide: true },
-          loading
-            ? h('div', { className: 'hive-loadingBody' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载任务详情…')
-            : h(
-                'div',
-                { className: 'hive-emptyState' },
-                h('p', null, loadError || '加载任务详情失败。'),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'hive-btn hive-btn--primary',
-                    onClick: () => {
-                      setLoading(true);
-                      loadDetail();
-                    },
-                  },
-                  '重试',
-                ),
-              ),
-        );
-      }
-
-      const task = detail.task;
-      const statusIndex = STATUSES.indexOf(task.status);
-      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
-      const lost = isLost(task, snapshot);
-      const claimedName = task.claimedBy
-        ? `${agent?.name || task.snapshot?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`
-        : '暂无认领';
-      const claimAgent = claimAgentId ? agentMap.get(claimAgentId) : null;
-      const errorNode = actionError ? h(ActionError, { message: actionError }) : null;
-      const timeRows = [
-        ['登记时间', task.createdAt],
-        ['认领时间', task.claimedAt],
-        ['完成时间', task.submittedAt],
-        ['验收完成时间', task.acceptedAt],
-      ];
-
-      let actionBox = null;
-      if (task.status === 'pending') {
-        actionBox = h(
-          'div',
-          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
-          h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-claim-agent' }, '模拟 Agent 自主认领'),
-          h(
-            'select',
-            {
-              id: 'hive-claim-agent',
-              className: 'hive-select hive-selectBlock',
-              value: claimAgentId,
-              disabled: busy,
-              onChange: (event) => {
-                setClaimAgentId(event.target.value);
-                setActionError('');
-              },
-            },
-            h('option', { value: '' }, '选择认领身份'),
-            activeAgents.map((item) => h('option', { key: item.id, value: item.id }, `${item.name} · ${item.role}`)),
-          ),
-          h(
-            'div',
-            { className: 'hive-actionRow' },
-            h(
-              'button',
-              { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: claim },
-              pendingAction === 'task.claim' ? '认领中…' : '确认认领',
-            ),
-            h('span', { className: 'hive-actionHint' }, claimAgent ? `将记录 ${claimAgent.name} 当前的提示词与能力快照。` : '身份选择用于本地演示。'),
-          ),
-          errorNode,
-        );
-      } else if (task.status === 'working') {
-        actionBox = h(
-          'div',
-          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
-          h(
-            'section',
-            { className: 'hive-actionSection' },
-            h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-note' }, '追加执行记录'),
-            h('p', { className: 'hive-actionHint' }, '记录一条进展或补充说明；不会改变任务状态，也不会送验。'),
-            h('textarea', {
-              id: 'hive-task-note',
-              className: 'hive-textarea',
-              rows: 2,
-              value: note,
-              placeholder: '记录一条进展或补充说明…',
-              onChange: (event) => {
-                setNote(event.target.value);
-                setActionError('');
-              },
-            }),
-            h(
-              'div',
-              { className: 'hive-actionRow' },
-              h(
-                'button',
-                { type: 'button', className: 'hive-btn', disabled: busy, onClick: appendRecord },
-                pendingAction === 'task.append' ? '追加中…' : '追加记录',
-              ),
-              h('span', { className: 'hive-spacer' }),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'hive-btn hive-btn--ghost hive-btn--sm',
-                  disabled: busy,
-                  title: '更新最近心跳时间',
-                  onClick: heartbeat,
-                },
-                pendingAction === 'task.heartbeat' ? '刷新中…' : '刷新心跳',
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'hive-btn hive-btn--dangerText hive-btn--sm',
-                  disabled: busy,
-                  onClick: () => {
-                    setReleaseOpen((value) => !value);
-                    setActionError('');
-                  },
-                },
-                '释放任务',
-              ),
-            ),
-          ),
-          h(
-            'section',
-            { className: 'hive-actionSection hive-deliverableSection' },
-            h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-deliverable' }, '交付成果'),
-            h('p', { className: 'hive-actionHint' }, '提交后任务进入「待验收」，由管理员验收。'),
-            h('textarea', {
-              id: 'hive-task-deliverable',
-              className: 'hive-textarea',
-              rows: 3,
-              value: deliverable,
-              placeholder: '填写要提交给管理员验收的成果…',
-              onChange: (event) => {
-                setDeliverable(event.target.value);
-                setActionError('');
-              },
-            }),
-            h(
-              'div',
-              { className: 'hive-actionRow' },
-              h(
-                'button',
-                { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: submitResult },
-                pendingAction === 'task.submit' ? '提交中…' : '提交成果并送验',
-              ),
-            ),
-          ),
-          errorNode,
-          releaseOpen
-            ? h(
-                'div',
-                { className: 'hive-releaseBox' },
-                h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-release-reason' }, '释放原因（必填）'),
-                h('textarea', {
-                  id: 'hive-release-reason',
-                  className: 'hive-textarea',
-                  rows: 2,
-                  value: releaseReason,
-                  placeholder: '例如：心跳超时，已与负责人确认可重新认领。',
-                  onChange: (event) => {
-                    setReleaseReason(event.target.value);
-                    setActionError('');
-                  },
-                }),
-                h(
-                  'div',
-                  { className: 'hive-actionRow' },
-                  h('button', { type: 'button', className: 'hive-btn hive-btn--danger', disabled: busy, onClick: releaseTask }, pendingAction === 'task.release' ? '释放中…' : '确认释放'),
-                  h('button', { type: 'button', className: 'hive-btn', disabled: busy, onClick: () => setReleaseOpen(false) }, '取消'),
-                  h('span', { className: 'hive-actionHint' }, '旧轮次记录保留，任务回到待认领。'),
-                ),
-              )
-            : null,
-        );
-      } else if (task.status === 'review') {
-        actionBox = h(
-          'div',
-          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
-          h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-note' }, '验收意见'),
-          h('textarea', {
-            id: 'hive-task-note',
-            className: 'hive-textarea',
-            rows: 3,
-            value: note,
-            placeholder: '填写验收意见，或说明需要修改的原因…',
-            onChange: (event) => {
-              setNote(event.target.value);
-              setActionError('');
-            },
-          }),
-          errorNode,
-          h(
-            'div',
-            { className: 'hive-actionRow' },
-            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: acceptTask }, pendingAction === 'task.accept' ? '验收中…' : '验收通过'),
-            h('button', { type: 'button', className: 'hive-btn', disabled: busy, onClick: returnTask }, pendingAction === 'task.return' ? '退回中…' : '退回修改'),
-          ),
-        );
-      }
-
-      const eventNodes = [];
-      let previousRound = null;
-      for (const event of detail.events) {
-        if (event.round !== previousRound) {
-          eventNodes.push(
-            h('div', { className: 'hive-roundLabel', key: `round-${event.seq}` }, event.round === 0 ? '登记' : `第 ${event.round} 轮`),
-          );
-          previousRound = event.round;
-        }
-        const submissionNo = event.meta && event.meta.submissionNo;
-        let eventTitle = event.title;
-        if (event.kind === 'task.submitted' && submissionNo) {
-          eventTitle = `${event.title} · 第 ${submissionNo} 版`;
-        } else if (event.kind === 'task.accepted' && submissionNo) {
-          eventTitle = `${event.title} · 通过第 ${submissionNo} 版`;
-        }
-        eventNodes.push(
-          h(
-            'article',
-            { className: 'hive-event', key: event.id },
-            h(
-              'div',
-              { className: 'hive-eventHead' },
-              h('b', null, eventTitle),
-              h('time', { dateTime: event.ts }, formatFull(event.ts, timeZone)),
-            ),
-            h('p', { className: 'hive-pre' }, event.text),
-          ),
-        );
-      }
-
-      return h(
-        Dialog,
-        { title: `${task.id} · ${STATUS_LABEL[task.status]}`, onClose, wide: true },
-        loadError
-          ? h(
-              'div',
-              { className: 'hive-inlineWarn', role: 'status' },
-              h('span', null, `刷新详情失败：${loadError}`),
-              h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: loadDetail }, '重试'),
-            )
-          : null,
-        successNote
-          ? h('div', { className: 'hive-successNote', role: 'status', 'aria-live': 'polite' }, successNote)
-          : null,
-        h(
-          'div',
-          { className: 'hive-detailTop' },
-          h('h3', { className: 'hive-detailTitle' }, task.title),
-          h(
-            'div',
-            { className: 'hive-detailBadges' },
-            h(
-              'span',
-              { className: 'hive-statusPill', style: { '--hive-status-color': STATUS_COLOR[statusIndex] } },
-              h(StatusIcon, { index: statusIndex }),
-              STATUS_LABEL[task.status],
-            ),
-            h(PriorityBadge, { priority: task.priority }),
-          ),
-        ),
-        h('p', { className: 'hive-detailDesc hive-pre' }, task.description),
-        h(
-          'div',
-          { className: 'hive-metaGrid' },
-          h('div', { className: 'hive-metaRow' }, h('span', { className: 'hive-metaLabel' }, '分类'), h('span', null, task.category)),
-          h('div', { className: 'hive-metaRow' }, h('span', { className: 'hive-metaLabel' }, '认领 Agent'), h('span', null, claimedName)),
-          timeRows.map(([label, value]) =>
-            h(
-              'div',
-              { className: 'hive-metaRow', key: label },
-              h('span', { className: 'hive-metaLabel' }, label),
-              h('time', { className: value ? 'hive-timeValue' : 'hive-timeValue hive-timeEmpty', dateTime: value || undefined }, value ? formatFull(value, timeZone) : '—'),
-            ),
-          ),
-          task.status === 'working'
-            ? h(
-                'div',
-                { className: 'hive-metaRow' },
-                h('span', { className: 'hive-metaLabel' }, '最近心跳'),
-                h('time', { className: 'hive-timeValue', dateTime: task.heartbeatAt || undefined }, task.heartbeatAt ? formatFull(task.heartbeatAt, timeZone) : '—'),
-              )
-            : null,
-        ),
-        lost
-          ? h(
-              'div',
-              { className: 'hive-lostNote', role: 'status' },
-              h('strong', null, '失联'),
-              h('span', null, ' 已超过 5 分钟没有心跳。管理员可核对情况后填写原因释放任务。'),
-            )
-          : null,
-        h(SubagentSessionsSection, {
-          task,
-          snapshot,
-          call,
-          openSession,
-          onSuccess: setSuccessNote,
-        }),
-        task.submission
-          ? h(
-              'section',
-              { className: 'hive-submission' },
-              h(
-                'div',
-                { className: 'hive-submissionHead' },
-                h('b', null, `最近一次提交 · 第 ${task.submission.no} 版`),
-                h('time', null, formatFull(task.submission.ts, timeZone)),
-              ),
-              h('p', { className: 'hive-pre' }, task.submission.text),
-            )
-          : null,
-        actionBox,
-        task.status === 'accepted'
-          ? h('p', { className: 'hive-readonly' }, '任务已验收，只读。')
-          : null,
-        task.claimedBy
-          ? h(
-              'details',
-              { className: 'hive-details' },
-              h('summary', null, '认领时的 Agent 配置'),
-              h(
-                'pre',
-                { className: 'hive-pre hive-snapshotPre' },
-                task.snapshot ? snapshotText(task.snapshot) : '旧版任务未记录能力配置，原提示词见认领事件。',
-              ),
-            )
-          : null,
-        h('h3', { className: 'hive-sectionTitle' }, `完整上下文 · ${detail.totalEvents} 条`),
-        detail.events.length > 0
-          ? h('div', { className: 'hive-timeline' }, eventNodes)
-          : h('p', { className: 'hive-muted' }, '暂无事件。'),
-        detail.events.length < detail.totalEvents
-          ? h(
-              'div',
-              { className: 'hive-moreRow' },
-              h('span', null, `已显示 ${detail.events.length} / ${detail.totalEvents} 条`),
-              h(
-                'button',
-                { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => setEventLimit((value) => value + 50) },
-                '加载更多',
-              ),
-            )
-          : null,
-      );
-    }
-
-    // -------------------------------------------------------------- reset demo
-
-    function ResetDialog({ call, onClose, notify }) {
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      const requestIdRef = useRef(null);
-      async function confirm() {
-        if (busy) return;
-        if (!requestIdRef.current) requestIdRef.current = uid();
-        setBusy(true);
-        setError('');
-        const result = await call('demo.reset', {}, requestIdRef.current);
-        setBusy(false);
-        if (!result.ok) {
-          setError(result.error || '重置失败，请重试。');
-          return;
-        }
-        notify('演示数据已重置。');
-        onClose();
-      }
-      return h(
-        Dialog,
-        {
-          title: '重置演示数据',
-          onClose,
-          footer: h(
-            Fragment,
-            null,
-            h('span', { className: 'hive-spacer' }),
-            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
-            h('button', { type: 'button', className: 'hive-btn hive-btn--danger', onClick: confirm, disabled: busy }, busy ? '重置中…' : '确认重置'),
-          ),
-        },
-        h(FormError, { message: error }),
-        h('p', { className: 'hive-resetText' }, '将用 11 项示例任务和 5 位示例 Agent 覆盖当前工作区的全部数据，包括你登记的任务、Agent 配置和验收记录。此操作无法撤销。'),
-      );
-    }
-
-    // ------------------------------------------------------- board components
-
-    function TaskCard({ task, snapshot, agentMap, onOpen }) {
-      const statusIndex = STATUSES.indexOf(task.status);
-      const stageLabels = ['登记', '认领', '完成', '验收'];
-      const stageTimes = [task.createdAt, task.claimedAt, task.submittedAt, task.acceptedAt];
-      const stageTime = stageTimes[statusIndex];
-      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
-      const lost = isLost(task, snapshot);
-      const timeZone = snapshot.workspace.timezone;
-      const agentName = task.claimedBy
-        ? `${agent?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`
-        : null;
-      return h(
-        'article',
-        {
-          className: 'hive-card',
-          role: 'button',
-          tabIndex: 0,
-          'aria-label': `任务 ${task.id} ${task.title}，${STATUS_LABEL[task.status]}，优先级 ${PRIORITY_LABEL[task.priority]}`,
-          onClick: () => onOpen(task.id),
-          onKeyDown: (event) => {
-            if (event.target !== event.currentTarget) return;
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              onOpen(task.id);
-            }
-          },
-        },
-        h(
-          'div',
-          { className: 'hive-cardTop' },
-          h('span', { className: 'hive-id' }, task.id, h('span', null, task.category)),
-          h(PriorityBadge, { priority: task.priority }),
-        ),
-        h('h3', null, task.title),
-        h(
-          'div',
-          { className: 'hive-cardFoot' },
-          agentName ? h('span', { className: 'hive-who' }, agentName) : h('span', { className: 'hive-claimHint' }, '＋ 认领'),
-          lost ? h('span', { className: 'hive-lostPill' }, '失联') : null,
-          h('span', { className: 'hive-spacer' }),
-          h(
-            'time',
-            { className: 'hive-cardTime', title: formatFull(stageTime, timeZone) },
-            `${stageLabels[statusIndex]} ${formatClock(stageTime, timeZone)}`,
-          ),
-        ),
-      );
-    }
-
-    function BoardView({ tasks, snapshot, agentMap, onOpen }) {
-      return h(
-        'div',
-        { className: 'hive-board', role: 'list', 'aria-label': '任务看板' },
-        STATUSES.map((status, index) => {
-          const items = tasks.filter((task) => task.status === status);
-          return h(
-            'section',
-            { className: 'hive-col', key: status },
-            h(
-              'div',
-              { className: 'hive-colHead' },
-              h(StatusIcon, { index }),
-              h('span', null, STATUS_LABEL[status]),
-              h('span', { className: 'hive-count' }, items.length),
-            ),
-            items.length > 0
-              ? h(
-                  'div',
-                  { className: 'hive-stack' },
-                  items.map((task) => h(TaskCard, { key: task.id, task, snapshot, agentMap, onOpen })),
-                )
-              : h('div', { className: 'hive-colEmpty' }, '暂无任务'),
-          );
-        }),
-      );
-    }
-
-    function ListTable({ tasks, snapshot, agentMap, onOpen }) {
-      const timeZone = snapshot.workspace.timezone;
-      const columns = ['任务', '状态', '认领 Agent', '登记时间', '认领时间', '完成时间', '验收完成时间'];
-      return h(
-        'div',
-        { className: 'hive-tableWrap' },
-        h(
-          'table',
-          { className: 'hive-table' },
-          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: column, scope: 'col' }, column)))),
-          h(
-            'tbody',
-            null,
-            tasks.map((task) => {
-              const index = STATUSES.indexOf(task.status);
-              const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
-              const times = [task.createdAt, task.claimedAt, task.submittedAt, task.acceptedAt];
-              return h(
-                'tr',
-                {
-                  key: task.id,
-                  onClick: () => onOpen(task.id),
-                },
-                h(
-                  'td',
-                  { className: 'hive-taskCell' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'hive-taskLink',
-                      onClick: (event) => {
-                        event.stopPropagation();
-                        onOpen(task.id);
-                      },
-                    },
-                    h('span', { className: 'hive-mono' }, task.id),
-                    h('span', { className: 'hive-taskTitle' }, task.title),
-                  ),
-                ),
-                h(
-                  'td',
-                  null,
-                  h(
-                    'span',
-                    { className: 'hive-statusText' },
-                    h('span', { className: 'hive-sdot', style: { background: STATUS_COLOR[index] }, 'aria-hidden': 'true' }),
-                    STATUS_LABEL[task.status],
-                  ),
-                ),
-                h(
-                  'td',
-                  null,
-                  task.claimedBy
-                    ? h('span', { className: 'hive-who' }, `${agent?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`)
-                    : h('span', { className: 'hive-muted' }, '暂无认领'),
-                ),
-                times.map((value, timeIndex) =>
-                  h(
-                    'td',
-                    { key: timeIndex, className: value ? 'hive-timeCell' : 'hive-timeCell hive-timeEmpty' },
-                    value ? formatFull(value, timeZone) : '—',
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      );
-    }
-
-    function Overview({ snapshot, statusFilter, onStatus, onAgents }) {
-      const stats = snapshot.stats;
-      const entries = [
-        { label: '待认领', value: stats.pending, click: () => onStatus('0') },
-        { label: '执行中', value: stats.working, click: () => onStatus('1') },
-        { label: '待验收', value: stats.review, click: () => onStatus('2') },
-        { label: '蜂群成员', value: stats.activeAgents, click: onAgents },
-      ];
-      return h(
-        'section',
-        { className: 'hive-overview', 'aria-label': '验收进度与概览' },
-        h(Wave),
-        h(
-          'div',
-          { className: 'hive-progressBox' },
-          h('div', { className: 'hive-eyeline' }, '整体验收进度'),
-          h(
-            'div',
-            { className: 'hive-number' },
-            String(stats.acceptedPct),
-            h('span', null, '%'),
-            h('small', null, `${stats.accepted} / ${stats.total} 项已验收`),
-          ),
-          h(
-            'div',
-            {
-              className: 'hive-meter',
-              role: 'progressbar',
-              'aria-valuemin': 0,
-              'aria-valuemax': 100,
-              'aria-valuenow': stats.acceptedPct,
-              'aria-label': '整体验收进度',
-            },
-            h('i', { style: { width: `${stats.acceptedPct}%` } }),
-          ),
-        ),
-        h(
-          'div',
-          { className: 'hive-metrics' },
-          entries.map((entry, index) =>
-            h(
-              'button',
-              {
-                key: entry.label,
-                type: 'button',
-                className: 'hive-metric',
-                'aria-pressed': index < 3 ? String(statusFilter === String(index)) : undefined,
-                onClick: entry.click,
-              },
-              h('span', { className: 'hive-metricLabel' }, entry.label, ' ', h('em', { 'aria-hidden': 'true' }, '↗')),
-              h('b', null, entry.value),
-            ),
-          ),
-        ),
-      );
-    }
-
-﻿    // ------------------------------------------------------------ expert center
-
-    function ExpertCard({ agent, tasks, snapshot, onSummon, onEdit, onView, onClaims, onPin }) {
+    function ExpertCard({ agent, tasks, snapshot, onEdit, onView, onClaims, onPin }) {
       const catalogs = snapshot.catalogs || {};
       const owned = tasks.filter((task) => task.claimedBy === agent.id);
       const unaccepted = owned.filter((task) => task.status === 'working' || task.status === 'review').length;
-      const groups = [
-        ['skills', 'Skills'],
-        ['tools', 'Tools'],
-        ['mcps', 'MCPs'],
-      ];
+      const chips = [];
+      if (agent.description) chips.push(agent.description);
       return h(
         'article',
-        { className: agent.pinned ? 'hive-agent is-pinned' : 'hive-agent' },
+        {
+          className: agent.pinned ? 'hive-agent hive-agentCard is-pinned' : 'hive-agent hive-agentCard',
+          onClick: () => onView(agent.id),
+          role: 'button',
+          tabIndex: 0,
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onView(agent.id);
+            }
+          },
+        },
         h(
           'div',
           { className: 'hive-agentTop' },
           h(
             'div',
             { className: 'hive-agentHead' },
-            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 40 }),
+            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 42, name: agent.name }),
             h(
               'div',
               { className: 'hive-agentHeadText' },
@@ -2264,10 +1262,25 @@ window.__ModuleLoader__.load({
           ),
           h(
             'div',
-            { className: 'hive-agentTopRight' },
+            { className: 'hive-agentTopRight', onClick: (event) => event.stopPropagation() },
             agent.pinned
-              ? h('span', { className: 'hive-pin', title: '已置顶，召唤列表排在前面' }, '置顶')
+              ? h('span', { className: 'hive-pin', title: '已置顶' }, '置顶')
               : null,
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'hive-iconbtn',
+                title: agent.pinned ? '取消置顶' : '置顶',
+                'aria-label': agent.pinned ? '取消置顶' : '置顶',
+                'aria-pressed': String(Boolean(agent.pinned)),
+                onClick: (event) => {
+                  event.stopPropagation();
+                  onPin(agent);
+                },
+              },
+              '★',
+            ),
             h('small', { className: 'hive-ver', title: `配置版本 v${agent.version}` }, `v${agent.version}`),
           ),
         ),
@@ -2276,25 +1289,43 @@ window.__ModuleLoader__.load({
           { className: 'hive-agentBadges' },
           h('span', { className: 'hive-catBadge' }, agent.category || '通用'),
           (agent.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
-          agent.source === 'builtin' ? h('span', { className: 'hive-srcBadge' }, '预置专家') : null,
+          agent.source === 'builtin' ? h('span', { className: 'hive-srcBadge' }, '预置') : null,
         ),
-        h('p', { className: 'hive-agentPrompt' }, agent.description || agent.prompt),
+        agent.description
+          ? h('p', { className: 'hive-agentPrompt' }, agent.description)
+          : h('p', { className: 'hive-agentPrompt hive-agentPrompt--empty' }, '尚未填写能力介绍'),
+        (agent.whenToUse || agent.canDo)
+          ? h(
+              'div',
+              { className: 'hive-agentFacts' },
+              agent.whenToUse
+                ? h(
+                    'span',
+                    { className: 'hive-fact', title: agent.whenToUse },
+                    h('b', null, '唤起'),
+                    agent.whenToUse,
+                  )
+                : null,
+              agent.canDo
+                ? h(
+                    'span',
+                    { className: 'hive-fact', title: agent.canDo },
+                    h('b', null, '能做'),
+                    agent.canDo,
+                  )
+                : null,
+            )
+          : null,
         h(
           'div',
           { className: 'hive-caps' },
-          groups.map(([group, label]) =>
-            h(
-              'span',
-              { key: group, title: capabilitySummary(agent, group, catalogs) || '无' },
-              `${label} ${(agent[group] || []).length}`,
-            ),
+          h('span', { title: 'Skills 数量' }, `Skills ${(agent.skills || []).length}`),
+          h('span', { title: 'MCPs 数量' }, `MCPs ${(agent.mcps || []).length}`),
+          h(
+            'span',
+            { title: '知识库条目' },
+            (agent.knowledgeItems || []).length ? `知识库 ${(agent.knowledgeItems || []).length}` : (agent.knowledge ? '知识库' : '知识库 0'),
           ),
-        ),
-        h(
-          'div',
-          { className: 'hive-agentStats' },
-          h('span', null, `召唤 ${agent.usageCount || 0} 次`),
-          agent.lastUsedAt ? h('span', null, `最近 ${formatFull(agent.lastUsedAt, snapshot.workspace.timezone)}`) : null,
         ),
         h(
           'div',
@@ -2304,148 +1335,28 @@ window.__ModuleLoader__.load({
             {
               type: 'button',
               className: 'hive-linkbtn',
-              onClick: () => onClaims(agent.id),
+              onClick: (event) => {
+                event.stopPropagation();
+                onClaims(agent.id);
+              },
               'aria-label': `查看 ${agent.name} 的认领清单：已认领 ${owned.length} 项，未验收 ${unaccepted} 项`,
             },
             `已认领 ${owned.length} · 未验收 ${unaccepted} →`,
           ),
           h(
             'div',
-            { className: 'hive-agentActions' },
+            { className: 'hive-agentActions', onClick: (event) => event.stopPropagation() },
             h(
               'button',
-              {
-                type: 'button',
-                className: 'hive-btn hive-btn--primary hive-btn--sm',
-                onClick: () => onSummon(agent.id),
-              },
-              '召唤',
-            ),
-            h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => onView(agent.id) }, '查看'),
-            h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => onEdit(agent.id) }, '编辑'),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'hive-btn hive-btn--ghost hive-btn--sm',
-                onClick: () => onPin(agent),
-                'aria-pressed': String(Boolean(agent.pinned)),
-                title: agent.pinned ? '取消置顶' : '置顶到召唤列表前面',
-              },
-              agent.pinned ? '取消置顶' : '置顶',
+              { type: 'button', className: 'hive-btn hive-btn--ghost hive-btn--sm', onClick: () => onEdit(agent.id) },
+              '编辑',
             ),
           ),
         ),
       );
     }
 
-    function SummonPicker({ snapshot, onPick, onClose }) {
-      const searchRef = useRef(null);
-      const [needle, setNeedle] = useState('');
-      const agents = (snapshot.agents || []).filter((agent) => !agent.deleted);
-      const builtins = snapshot.catalogs?.builtinExperts || [];
-      const ownedNames = new Set(agents.map((agent) => agent.name.toLowerCase()));
-      const term = needle.trim().toLowerCase();
-      const matches = (expert) => {
-        if (!term) return true;
-        const haystack = [expert.name, expert.role || expert.role, expert.description, expert.category, ...(expert.tags || [])]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        return haystack.includes(term);
-      };
-      const recent = agents
-        .filter((agent) => agent.lastUsedAt)
-        .sort((a, b) => String(b.lastUsedAt).localeCompare(String(a.lastUsedAt)))
-        .slice(0, 4);
-      const pinned = agents.filter((agent) => agent.pinned);
-      const ordered = [...pinned, ...agents.filter((agent) => !pinned.includes(agent) && !recent.includes(agent))];
-      const myResults = ordered.filter(matches);
-      const centerResults = builtins.filter(matches);
-      const row = (expert, isBuiltin) =>
-        h(
-          'button',
-          {
-            key: `${isBuiltin ? 'b' : 'a'}-${expert.id}`,
-            type: 'button',
-            className: 'hive-summonRow',
-            onClick: () => onPick(expert, isBuiltin),
-          },
-          h(Avatar, { emoji: expert.avatarEmoji, color: expert.avatarColor, size: 34, small: true }),
-          h(
-            'span',
-            { className: 'hive-summonRowText' },
-            h('b', null, expert.name, isBuiltin ? h('em', null, ' 专家中心') : null),
-            h('small', null, `${expert.role || ''} · ${expert.description || ''}`),
-          ),
-          h('span', { className: 'hive-summonRowMeta' }, isBuiltin ? '召唤并创建' : (expert.pinned ? '置顶' : `召唤 ${expert.usageCount || 0} 次`)),
-        );
-      return h(
-        Dialog,
-        { title: '召唤专家', subtitle: '搜索名称、职称、标签或简介；我的专家优先，预置专家召唤后保存到我的专家', onClose, wide: true },
-        h(
-          'div',
-          { className: 'hive-summonPicker' },
-          h(
-            'span',
-            { className: 'hive-searchWrap hive-searchWrap--block' },
-            h(SearchIcon),
-            h('input', {
-              ref: searchRef,
-              type: 'search',
-              className: 'hive-input hive-search',
-              placeholder: '搜索专家名称、职称、标签或简介',
-              'aria-label': '搜索专家',
-              value: needle,
-              autoFocus: true,
-              onChange: (event) => setNeedle(event.target.value),
-            }),
-          ),
-          pinned.length > 0 && !term
-            ? h(
-                Fragment,
-                null,
-                h('div', { className: 'hive-summonGroupTitle' }, '置顶专家'),
-                pinned.map((agent) => row(agent, false)),
-              )
-            : null,
-          recent.length > 0 && !term
-            ? h(
-                Fragment,
-                null,
-                h('div', { className: 'hive-summonGroupTitle' }, '最近使用'),
-                recent.map((agent) => row(agent, false)),
-              )
-            : null,
-          myResults.length > 0
-            ? h(
-                Fragment,
-                null,
-                h('div', { className: 'hive-summonGroupTitle' }, term ? `我的专家（${myResults.length}）` : '全部专家'),
-                myResults.filter((agent) => !recent.includes(agent) || Boolean(term)).map((agent) => row(agent, false)),
-              )
-            : null,
-          centerResults.length > 0
-            ? h(
-                Fragment,
-                null,
-                h('div', { className: 'hive-summonGroupTitle' }, `专家中心 · 预置专家${term ? `（${centerResults.length}）` : ''}`),
-                centerResults.map((expert) =>
-                  row(
-                    { ...expert, name: expert.name, description: expert.description || expert.prompt },
-                    true,
-                  ),
-                ),
-              )
-            : null,
-          myResults.length === 0 && centerResults.length === 0
-            ? h(EmptyState, { title: '没有找到匹配的专家', description: '换一个关键词，或先创建一个新专家。' })
-            : null,
-        ),
-      );
-    }
-
-    function ExpertDetailDialog({ agentId, snapshot, call, onClose, onEdit, onSummon, openClaims }) {
+    function ExpertDetailDialog({ agentId, snapshot, call, onClose, onEdit, openClaims }) {
       const agent = (snapshot.agents || []).find((candidate) => candidate.id === agentId);
       const [detail, setDetail] = useState(null);
       const [error, setError] = useState('');
@@ -2477,7 +1388,7 @@ window.__ModuleLoader__.load({
       }, [load]);
 
       if (!agent) {
-        return h(Dialog, { title: '专家不存在', onClose }, h('p', { className: 'hive-resetText' }, '该专家可能已被删除。'));
+        return h(Dialog, { title: 'Agent 不存在', onClose }, h('p', { className: 'hive-resetText' }, '该 Agent 可能已被删除。'));
       }
 
       const catalogs = snapshot.catalogs || {};
@@ -2490,25 +1401,14 @@ window.__ModuleLoader__.load({
               h('p', { className: 'hive-readValue' }, value),
             )
           : null;
-      const capabilityList = (group, label) => {
-        const chosen = (agent[group] || [])
+      const capabilityChips = (group) =>
+        (agent[group] || [])
           .map((id) => (catalogs[group] || []).find((entry) => entry.id === id))
-          .filter(Boolean);
-        return h(
-          'div',
-          { className: 'hive-readField' },
-          h('span', { className: 'hive-readLabel' }, `${label}（${chosen.length}）`),
-          chosen.length === 0
-            ? h('p', { className: 'hive-readValue' }, '无')
-            : h(
-                'div',
-                { className: 'hive-caps' },
-                chosen.map((entry) =>
-                  h('span', { key: entry.id, title: entry.description }, `${entry.name} v${entry.version}`),
-                ),
-              ),
-        );
-      };
+          .filter(Boolean)
+          .map((entry) =>
+            h('span', { key: entry.id, title: entry.description }, `${entry.name} v${entry.version}`),
+          );
+      const knowledgeItems = Array.isArray(agent.knowledgeItems) ? agent.knowledgeItems : [];
 
       return h(
         Dialog,
@@ -2520,12 +1420,7 @@ window.__ModuleLoader__.load({
           footer: h(
             Fragment,
             null,
-            h(
-              'button',
-              { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => onSummon(agent.id) },
-              '召唤',
-            ),
-            h('button', { type: 'button', className: 'hive-btn', onClick: () => onEdit(agent.id) }, '编辑'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => onEdit(agent.id) }, '编辑配置'),
             h(
               'button',
               { type: 'button', className: 'hive-btn', onClick: () => { onClose(); openClaims(agent.id); } },
@@ -2541,35 +1436,75 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'hive-expertHead' },
-            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 54 }),
+            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 54, name: agent.name }),
             h(
               'div',
-              null,
-              h('div', { className: 'hive-agentBadges' },
+              { className: 'hive-expertHeadText' },
+              h(
+                'div',
+                { className: 'hive-agentBadges' },
                 h('span', { className: 'hive-catBadge' }, agent.category || '通用'),
                 (agent.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
-                agent.source === 'builtin' ? h('span', { className: 'hive-srcBadge' }, '预置专家') : null,
+                agent.source === 'builtin' ? h('span', { className: 'hive-srcBadge' }, '预置模板') : null,
               ),
               h('p', { className: 'hive-expertDesc' }, agent.description || '（未填写能力介绍）'),
             ),
           ),
-          fieldBlock('人设身份', agent.identity),
-          fieldBlock('擅长领域', agent.domain),
+          h(
+            'div',
+            { className: 'hive-truthGrid' },
+            fieldBlock('什么情况下唤起', agent.whenToUse),
+            fieldBlock('可以做什么', agent.canDo),
+          ),
+          h(
+            'div',
+            { className: 'hive-truthGrid' },
+            fieldBlock('人设身份', agent.identity),
+            fieldBlock('擅长领域', agent.domain),
+          ),
           fieldBlock('工作方法', agent.methodology),
           h(
             'div',
-            { className: 'hive-formGrid' },
-            capabilityList('skills', 'Skills'),
-            capabilityList('tools', 'Tools'),
+            { className: 'hive-truthGrid' },
+            h(
+              'div',
+              { className: 'hive-readField' },
+              h('span', { className: 'hive-readLabel' }, `Skills（${(agent.skills || []).length}）`),
+              capabilityChips('skills').length
+                ? h('div', { className: 'hive-caps' }, capabilityChips('skills'))
+                : h('p', { className: 'hive-readValue' }, '无'),
+            ),
+            h(
+              'div',
+              { className: 'hive-readField' },
+              h('span', { className: 'hive-readLabel' }, `MCPs（${(agent.mcps || []).length}）`),
+              capabilityChips('mcps').length
+                ? h('div', { className: 'hive-caps' }, capabilityChips('mcps'))
+                : h('p', { className: 'hive-readValue' }, '无'),
+            ),
           ),
-          capabilityList('mcps', 'MCPs'),
+          h(
+            'div',
+            { className: 'hive-readField' },
+            h('span', { className: 'hive-readLabel' }, '知识库'),
+            agent.knowledge ? h('p', { className: 'hive-readValue' }, agent.knowledge) : null,
+            knowledgeItems.length
+              ? h(
+                  'div',
+                  { className: 'hive-knowledgeList' },
+                  knowledgeItems.map((item) =>
+                    h('span', { key: item, className: 'hive-knowledgeItem' }, item),
+                  ),
+                )
+              : (agent.knowledge ? null : h('p', { className: 'hive-readValue' }, '无')),
+          ),
           fieldBlock('系统提示词', agent.prompt),
           h(
             'div',
             { className: 'hive-expertStats' },
-            h('span', null, `召唤 ${agent.usageCount || 0} 次`),
-            agent.lastUsedAt ? h('span', null, `最近使用：${formatFull(agent.lastUsedAt, snapshot.workspace.timezone)}`) : null,
-            detail ? h('span', null, `已认领 ${detail.stats.claimed} · 未验收 ${detail.stats.working + detail.stats.review}`) : null,
+            h('span', null, `已认领 ${detail ? detail.stats.claimed : '—'}`),
+            detail ? h('span', null, `未验收 ${detail.stats.working + detail.stats.review}`) : null,
+            detail ? h('span', null, `已验收 ${detail.stats.accepted}`) : null,
           ),
           h(
             'section',
@@ -2599,13 +1534,13 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ExpertCenter({ snapshot, tasks, query = '', onSummon, onCreate, onPickBuiltin, onEdit, onView, onPin, onClaims, filter, onFilter, picker }) {
+    function ExpertCenter({ snapshot, tasks, query = '', onCreate, onBrowseBuiltin, onEdit, onView, onPin, onClaims, filter, onFilter, picker }) {
       const catalogs = snapshot.catalogs || {};
       const allAgents = (snapshot.agents || []).filter((agent) => !agent.deleted);
       const needle = query.trim().toLowerCase();
       const matches = (agent) => {
         if (!needle) return true;
-        return [agent.name, agent.role, agent.category, agent.description, agent.prompt, ...(agent.tags || [])]
+        return [agent.name, agent.role, agent.category, agent.description, agent.prompt, agent.whenToUse, agent.canDo, ...(agent.tags || [])]
           .filter(Boolean)
           .join(' ')
           .toLowerCase()
@@ -2614,175 +1549,193 @@ window.__ModuleLoader__.load({
       const agents = allAgents.filter(matches);
       const categories = catalogs.expertCategories || [];
       const counts = new Map();
-      for (const agent of agents) {
+      for (const agent of allAgents) {
         const key = agent.category || '通用';
         counts.set(key, (counts.get(key) || 0) + 1);
       }
-      const pinnedCount = agents.filter((agent) => agent.pinned).length;
+      const pinnedCount = allAgents.filter((agent) => agent.pinned).length;
       const categoryTabs = ['全部', ...categories.filter((category) => counts.has(category) || category === '通用')];
+
+      if (picker === 'center') {
+        return h(
+          Fragment,
+          null,
+          h(
+            'div',
+            { className: 'hive-subTabs', role: 'tablist', 'aria-label': 'Agent 视图' },
+            h(
+              'button',
+              { type: 'button', role: 'tab', 'aria-selected': 'false', className: 'hive-subTab', onClick: () => onBrowseBuiltin('mine') },
+              '我的 Agent',
+              h('span', { className: 'hive-count' }, allAgents.length),
+            ),
+            h(
+              'button',
+              { type: 'button', role: 'tab', 'aria-selected': 'true', className: 'hive-subTab is-on', onClick: () => onBrowseBuiltin('center') },
+              '预置模板',
+              h('span', { className: 'hive-count' }, (catalogs.builtinExperts || []).length),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-expertIntro' },
+            h('p', null, '预置模板是 WorkBuddy 风格的 Agent 档案样本，点击「用此模板创建」会把它的字段复制成你的 Agent，之后可继续修改。'),
+          ),
+          h(
+            'div',
+            { className: 'hive-builtinGrid' },
+            (catalogs.builtinExperts || []).map((expert) =>
+              h(
+                'article',
+                { className: 'hive-builtin', key: expert.id },
+                h(
+                  'div',
+                  { className: 'hive-builtinTop' },
+                  h(Avatar, { emoji: expert.avatarEmoji, color: expert.avatarColor, size: 44, name: expert.name }),
+                  h(
+                    'div',
+                    { className: 'hive-agentHeadText' },
+                    h('h2', { className: 'hive-agentName' }, expert.name),
+                    h('h3', { className: 'hive-agentRole' }, expert.role),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'hive-agentBadges' },
+                  h('span', { className: 'hive-catBadge' }, expert.category),
+                  (expert.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
+                ),
+                h('p', { className: 'hive-builtinDesc' }, expert.description),
+                h(
+                  'div',
+                  { className: 'hive-builtinFields' },
+                  h('span', null, h('b', null, '唤起 '), expert.whenToUse || '—'),
+                  h('span', null, h('b', null, '能做 '), expert.canDo || '—'),
+                ),
+                h(
+                  'div',
+                  { className: 'hive-builtinFoot' },
+                  h(
+                    'div',
+                    { className: 'hive-caps' },
+                    h('span', null, `Skills ${(expert.skills || []).length}`),
+                    h('span', null, `MCPs ${(expert.mcps || []).length}`),
+                    h('span', null, `知识库 ${(expert.knowledgeItems || []).length}`),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'hive-btn hive-btn--primary hive-btn--sm',
+                      onClick: () => onCreate({ initial: expert }),
+                    },
+                    '用此模板创建',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
 
       return h(
         Fragment,
         null,
         h(
           'div',
-          { className: 'hive-subTabs', role: 'tablist', 'aria-label': '专家视图' },
+          { className: 'hive-subTabs', role: 'tablist', 'aria-label': 'Agent 视图' },
           h(
             'button',
-            { type: 'button', role: 'tab', 'aria-selected': String(picker === 'mine'), className: picker === 'mine' ? 'hive-subTab is-on' : 'hive-subTab', onClick: () => onPickBuiltin('mine') },
-            '我的专家',
-            h('span', { className: 'hive-count' }, agents.length),
+            { type: 'button', role: 'tab', 'aria-selected': 'true', className: 'hive-subTab is-on', onClick: () => onBrowseBuiltin('mine') },
+            '我的 Agent',
+            h('span', { className: 'hive-count' }, allAgents.length),
           ),
           h(
             'button',
-            { type: 'button', role: 'tab', 'aria-selected': String(picker === 'center'), className: picker === 'center' ? 'hive-subTab is-on' : 'hive-subTab', onClick: () => onPickBuiltin('center') },
-            '专家中心',
+            { type: 'button', role: 'tab', 'aria-selected': 'false', className: 'hive-subTab', onClick: () => onBrowseBuiltin('center') },
+            '预置模板',
             h('span', { className: 'hive-count' }, (catalogs.builtinExperts || []).length),
           ),
         ),
-        picker === 'center'
+        allAgents.length === 0
           ? h(
-              'div',
-              { className: 'hive-expertIntro' },
-              h('p', null, '预置专家来自专家中心，点击「召唤并创建」会把它的档案复制成我的专家，之后可继续修改。专家是「人设 + 方法论 + 工具链」的角色配置，不主动获取系统权限，只使用被授予的 Skills 与 MCPs。'),
+              EmptyState,
+              {
+                icon: h(HiveMark, { size: 34 }),
+                title: '还没有 Agent',
+                description: '创建第一个 Agent，配置名称、什么时候唤起、可以做什么、Skills 与 MCPs、知识库和系统提示词。',
+              },
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => onCreate({}) },
+                '创建 Agent',
+              ),
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn', onClick: () => onBrowseBuiltin('center') },
+                '浏览预置模板',
+              ),
             )
-          : null,
-        picker === 'center'
-          ? h(
-              'div',
-              { className: 'hive-builtinGrid' },
-              (catalogs.builtinExperts || []).map((expert) =>
-                h(
-                  'article',
-                  { className: 'hive-builtin', key: expert.id },
+          : h(
+              Fragment,
+              null,
+              h(
+                'div',
+                { className: 'hive-expertStats' },
+                h('span', null, `共 ${allAgents.length} 个 Agent${needle ? `，匹配 ${agents.length}` : ''}`),
+                h('span', null, `置顶 ${pinnedCount}`),
+                h('span', null, `分类 ${categories.filter((category) => counts.has(category)).length} 个`),
+              ),
+              h(
+                'div',
+                { className: 'hive-catTabs', role: 'tablist', 'aria-label': '按分类筛选 Agent' },
+                categoryTabs.map((category) =>
                   h(
-                    'div',
-                    { className: 'hive-builtinTop' },
-                    h(Avatar, { emoji: expert.avatarEmoji, color: expert.avatarColor, size: 44 }),
-                    h(
-                      'div',
-                      { className: 'hive-agentHeadText' },
-                      h('h2', { className: 'hive-agentName' }, expert.name),
-                      h('h3', { className: 'hive-agentRole' }, expert.role),
-                    ),
-                  ),
-                  h(
-                    'div',
-                    { className: 'hive-agentBadges' },
-                    h('span', { className: 'hive-catBadge' }, expert.category),
-                    (expert.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
-                  ),
-                  h('p', { className: 'hive-builtinDesc' }, expert.description),
-                  h(
-                    'div',
-                    { className: 'hive-builtinFields' },
-                    h('span', null, h('b', null, '人设 '), expert.identity),
-                    h('span', null, h('b', null, '擅长 '), expert.domain),
-                    h('span', null, h('b', null, '方法 '), expert.methodology),
-                  ),
-                  h(
-                    'div',
-                    { className: 'hive-builtinFoot' },
-                    h(
-                      'div',
-                      { className: 'hive-caps' },
-                      h('span', null, `Skills ${(expert.skills || []).length}`),
-                      h('span', null, `Tools ${(expert.tools || []).length}`),
-                      h('span', null, `MCPs ${(expert.mcps || []).length}`),
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'hive-btn hive-btn--primary hive-btn--sm',
-                        onClick: () => onCreate({ initial: expert }),
-                      },
-                      '召唤并创建',
-                    ),
+                    'button',
+                    {
+                      key: category,
+                      type: 'button',
+                      role: 'tab',
+                      'aria-selected': String(filter === category),
+                      className: filter === category ? 'hive-catTab is-on' : 'hive-catTab',
+                      onClick: () => onFilter(category),
+                    },
+                    category,
+                    category !== '全部' ? h('span', { className: 'hive-count' }, counts.get(category) || 0) : null,
                   ),
                 ),
               ),
-            )
-          : agents.length === 0
-            ? h(
-                EmptyState,
-                {
-                  icon: h(HiveMark, { size: 34 }),
-                  title: '还没有专家',
-                  description: '创建第一个专家，配置角色、人设、工作方法与系统提示词；也可以从专家中心召唤预置专家。',
-                },
-                h(
-                  'button',
-                  { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => onCreate({}) },
-                  '创建专家',
-                ),
-                h(
-                  'button',
-                  { type: 'button', className: 'hive-btn', onClick: () => onPickBuiltin('center') },
-                  '浏览专家中心',
-                ),
-              )
-            : h(
-                Fragment,
-                null,
-                h(
-                  'div',
-                  { className: 'hive-expertStats' },
-                  h('span', null, `共 ${allAgents.length} 位专家${needle ? `，匹配 ${agents.length}` : ''}`),
-                  h('span', null, `置顶 ${pinnedCount}`),
-                  h('span', null, `分类 ${categories.filter((category) => counts.has(category)).length} 个`),
-                ),
-                h(
-                  'div',
-                  { className: 'hive-catTabs', role: 'tablist', 'aria-label': '按分类筛选专家' },
-                  categoryTabs.map((category) =>
-                    h(
-                      'button',
-                      {
-                        key: category,
-                        type: 'button',
-                        role: 'tab',
-                        'aria-selected': String(filter === category),
-                        className: filter === category ? 'hive-catTab is-on' : 'hive-catTab',
-                        onClick: () => onFilter(category),
-                      },
-                      category,
-                      category !== '全部' ? h('span', { className: 'hive-count' }, counts.get(category) || 0) : null,
-                    ),
+              needle && agents.length === 0
+                ? h(
+                    EmptyState,
+                    { title: '没有匹配的 Agent', description: `搜索「${query.trim()}」没有找到符合条件的 Agent，换个关键词试试。` },
+                  )
+                : filter !== '全部' && !agents.some((agent) => (agent.category || '通用') === filter)
+                ? h(
+                    EmptyState,
+                    { title: '该分类下还没有 Agent', description: '换个分类，或创建一个属于这个分类的 Agent。' },
+                    h('button', { type: 'button', className: 'hive-btn', onClick: () => onFilter('全部') }, '查看全部'),
+                  )
+                : h(
+                    'div',
+                    { className: 'hive-agents' },
+                    agents
+                      .filter((agent) => filter === '全部' || (agent.category || '通用') === filter)
+                      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || String(a.name).localeCompare(String(b.name), 'zh'))
+                      .map((agent) =>
+                        h(ExpertCard, {
+                          key: agent.id,
+                          agent,
+                          tasks,
+                          snapshot,
+                          onEdit,
+                          onView,
+                          onClaims,
+                          onPin,
+                        }),
+                      ),
                   ),
-                ),
-                needle && agents.length === 0
-                  ? h(
-                      EmptyState,
-                      { title: '没有匹配的专家', description: `搜索「${query.trim()}」没有找到符合条件的专家，换个关键词试试。` },
-                    )
-                  : filter !== '全部' && !agents.some((agent) => (agent.category || '通用') === filter)
-                  ? h(
-                      EmptyState,
-                      { title: `该分类下还没有专家`, description: '换个分类，或创建一位属于这个分类的专家。' },
-                      h('button', { type: 'button', className: 'hive-btn', onClick: () => onFilter('全部') }, '查看全部'),
-                    )
-                  : h(
-                      'div',
-                      { className: 'hive-agents' },
-                      agents
-                        .filter((agent) => filter === '全部' || (agent.category || '通用') === filter)
-                        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.usageCount || 0) - (a.usageCount || 0))
-                        .map((agent) =>
-                          h(ExpertCard, {
-                            key: agent.id,
-                            agent,
-                            tasks,
-                            snapshot,
-                            onSummon,
-                            onEdit,
-                            onView,
-                            onClaims,
-                            onPin,
-                          }),
-                        ),
-                    ),
-              ),
+            ),
       );
     }
 
@@ -2948,57 +1901,6 @@ window.__ModuleLoader__.load({
         });
       }, [tasks, page, query, agentFilter, statusFilter]);
 
-      const openSummon = useCallback(() => setDialog({ kind: 'summon' }), []);
-
-      const summonExpert = useCallback(
-        async (agentId) => {
-          const result = await call('agent.summon', { id: agentId });
-          if (!result.ok) {
-            notify(result.error || '召唤失败，请重试。');
-            return;
-          }
-          notify(`已召唤「${result.value.agent.name}」`);
-          setDialog({
-            kind: 'task-create',
-            defaults: result.value.taskDefaults,
-            forAgent: result.value.agent.name,
-            afterSummon: result.value.agent.id,
-          });
-        },
-        [call, notify],
-      );
-
-      const createExpertFromBuiltin = useCallback(
-        async (expert) => {
-          const payload = {
-            name: expert.name,
-            role: expert.role,
-            category: expert.category,
-            description: expert.description,
-            identity: expert.identity,
-            domain: expert.domain,
-            methodology: expert.methodology,
-            prompt: expert.prompt,
-            tags: [...(expert.tags || [])],
-            avatarEmoji: expert.avatarEmoji,
-            avatarColor: expert.avatarColor,
-            skills: [...(expert.skills || [])],
-            tools: [...(expert.tools || [])],
-            mcps: [...(expert.mcps || [])],
-            templateId: expert.id,
-            source: 'builtin',
-          };
-          const result = await call('agent.create', payload);
-          if (!result.ok) {
-            notify(result.error || '创建失败，请重试。');
-            return;
-          }
-          notify(`已从专家中心召唤「${result.value.agent.name}」，保存为你的专家。`);
-          setExpertPicker('mine');
-        },
-        [call, notify],
-      );
-
       const pinAgent = useCallback(
         async (agent) => {
           const result = await call('agent.pin', {
@@ -3077,16 +1979,11 @@ window.__ModuleLoader__.load({
               h('input', {
                 type: 'search',
                 className: 'hive-input hive-search',
-                placeholder: '搜索专家名称、职称、标签或简介',
-                'aria-label': '搜索专家名称、职称、标签或简介',
+                placeholder: '搜索 Agent 名称、职称、标签或简介',
+                'aria-label': '搜索 Agent 名称、职称、标签或简介',
                 value: query,
                 onChange: (event) => setQuery(event.target.value),
               }),
-            ),
-            h(
-              'button',
-              { type: 'button', className: 'hive-btn hive-btn--sm', onClick: openSummon },
-              '召唤专家',
             ),
           )
         : h(
@@ -3193,9 +2090,8 @@ window.__ModuleLoader__.load({
           snapshot: data,
           tasks,
           query,
-          onSummon: openSummon,
           onCreate: (options) => setDialog({ kind: 'agent-edit', ...options }),
-          onPickBuiltin: (next) => {
+          onBrowseBuiltin: (next) => {
             setExpertPicker(next);
             setExpertFilter('全部');
           },
@@ -3236,19 +2132,10 @@ window.__ModuleLoader__.load({
         );
       } else if (page === 1) {
         pageAction = h(
-          Fragment,
-          null,
-          h(
-            'button',
-            { type: 'button', className: 'hive-btn hive-btn--sm', onClick: openSummon },
-            '召唤专家',
-          ),
-          h(
-            'button',
-            { type: 'button', className: 'hive-btn hive-btn--primary hive-pageAction', onClick: () => setDialog({ kind: 'agent-edit' }) },
-            h(PlusIcon),
-            '创建专家',
-          ),
+          'button',
+          { type: 'button', className: 'hive-btn hive-btn--primary hive-page-action', onClick: () => setDialog({ kind: 'agent-edit' }) },
+          h(PlusIcon),
+          '创建 Agent',
         );
       }
 
@@ -3288,21 +2175,7 @@ window.__ModuleLoader__.load({
           call,
           onClose: () => setDialog(null),
           onEdit: (agentId) => setDialog({ kind: 'agent-edit', agentId }),
-          onSummon: (agentId) => {
-            setDialog(null);
-            summonExpert(agentId);
-          },
           openClaims: (agentId) => goPage(2, agentId),
-        });
-      } else if (dialog?.kind === 'summon') {
-        dialogNode = h(SummonPicker, {
-          snapshot: data,
-          onPick: (expert, isBuiltin) => {
-            setDialog(null);
-            if (isBuiltin) createExpertFromBuiltin(expert);
-            else summonExpert(expert.id);
-          },
-          onClose: () => setDialog(null),
         });
       } else if (dialog?.kind === 'task-detail') {
         dialogNode = h(TaskDetailDialog, {
@@ -3394,9 +2267,9 @@ window.__ModuleLoader__.load({
               ? h(
                   'p',
                   { className: 'hive-sub' },
-                  `共 ${activeAgents.length} 位专家`,
+                  `共 ${activeAgents.length} 个 Agent`,
                   h('span', { className: 'hive-subSep' }, '/'),
-                  '人设 + 方法论 + 工具链，像 WorkBuddy 专家一样管理',
+                  '名称、何时唤起、可以做什么、Skills 与 MCPs、知识库和系统提示词',
                 )
               : null,
             page === 0
@@ -3643,85 +2516,95 @@ window.__ModuleLoader__.load({
     .hive-timeEmpty { opacity: .6; }
 
 
-    /* expert center */
-    .hive-subTabs { display: flex; align-items: center; gap: 6px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--hive-line); }
+    /* agent cards */
+    .hive-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .hive-agent { display: flex; flex-direction: column; min-width: 0; padding: 20px 22px 16px; border: 1px solid var(--hive-line); border-radius: 14px; background: var(--hive-surface); }
+    .hive-agentName { font-size: 19px; font-weight: 650; letter-spacing: -.3px; line-height: 1.3; overflow-wrap: anywhere; }
+    .hive-ver { color: var(--hive-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .hive-agentRole { margin: 3px 0 0 !important; font-size: 12.5px; font-weight: 500; color: var(--hive-muted); }
+    .hive-agentPrompt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 12px 0 0 !important; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
+    .hive-caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+    .hive-caps span { padding: 3px 9px; border-radius: 7px; background: color-mix(in srgb, var(--hive-ink) 9%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
+    .hive-agentFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
+
+    /* -------- agent center -------- */
+    .hive-subTabs { display: flex; align-items: center; gap: 4px; margin: 0 0 18px; padding: 4px; width: fit-content; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface-2); }
     .hive-subTab {
-      display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid transparent;
-      border-radius: 8px; background: transparent; color: var(--hive-muted); font-size: 13px; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 14px; border: 0;
+      border-radius: 9px; background: transparent; color: var(--hive-muted); font-size: 13px; cursor: pointer;
+      transition: background .14s ease, color .14s ease, box-shadow .14s ease;
     }
-    .hive-subTab:hover { color: var(--hive-text); background: color-mix(in srgb, var(--hive-text) 5%, transparent); }
-    .hive-subTab.is-on { background: color-mix(in srgb, var(--hive-ink) 10%, var(--hive-surface)); border-color: color-mix(in srgb, var(--hive-ink) 28%, var(--hive-line)); color: var(--hive-ink-lit); font-weight: 650; }
-    .hive-expertIntro { margin-bottom: 14px; padding: 11px 14px; border: 1px dashed var(--hive-line-strong); border-radius: 10px; background: color-mix(in srgb, var(--hive-text) 2%, transparent); color: var(--hive-muted); font-size: 12.5px; line-height: 1.7; }
-    .hive-expertStats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 12px; color: var(--hive-muted); font-size: 12px; }
-    .hive-expertStats span + span::before { content: "·"; margin-right: 18px; color: var(--hive-line-strong); }
-    .hive-catTabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+    .hive-subTab:hover { color: var(--hive-text); }
+    .hive-subTab.is-on { background: var(--hive-surface); color: var(--hive-ink-lit); font-weight: 650; box-shadow: 0 1px 3px rgba(20, 40, 35, .10), 0 0 0 1px var(--hive-line); }
+    .hive-subTab .hive-count { background: color-mix(in srgb, var(--hive-text) 8%, transparent); }
+    .hive-subTab.is-on .hive-count { background: color-mix(in srgb, var(--hive-ink) 12%, transparent); color: var(--hive-ink-lit); }
+    .hive-expertIntro { margin-bottom: 16px; padding: 12px 15px; border: 1px solid var(--hive-line); border-radius: 12px; background: color-mix(in srgb, var(--hive-ink) 4%, var(--hive-surface)); color: var(--hive-muted); font-size: 12.5px; line-height: 1.7; }
+    .hive-expertStats { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 14px; color: var(--hive-muted); font-size: 12px; }
+    .hive-expertStats span { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--hive-line); border-radius: 999px; background: var(--hive-surface); white-space: nowrap; }
+    .hive-catTabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 18px; }
     .hive-catTab {
-      display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid var(--hive-line);
+      display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--hive-line);
       border-radius: 999px; background: var(--hive-surface); color: var(--hive-muted); font-size: 12px; cursor: pointer;
+      transition: border-color .14s ease, color .14s ease, background .14s ease;
     }
-    .hive-catTab:hover { border-color: color-mix(in srgb, var(--hive-ink) 38%, var(--hive-line)); color: var(--hive-text); }
-    .hive-catTab.is-on { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 650; }
+    .hive-catTab:hover { border-color: color-mix(in srgb, var(--hive-ink) 40%, var(--hive-line)); color: var(--hive-text); background: color-mix(in srgb, var(--hive-ink) 4%, var(--hive-surface)); }
+    .hive-catTab.is-on { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--hive-ink) 30%, transparent); }
     .hive-catTab.is-on .hive-count { background: rgba(255,255,255,.22); color: #fff; }
-    .hive-avatar {
-      display: inline-flex; align-items: center; justify-content: center; flex: none; text-align: center;
-      border: 1px solid var(--hive-line); user-select: none;
-    }
+    .hive-avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; text-align: center; border: 1px solid var(--hive-line); user-select: none; overflow: hidden; }
     .hive-avatar--sm { border-radius: 9px !important; }
-    .hive-agentHead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hive-agentHead { display: flex; align-items: center; gap: 11px; min-width: 0; }
     .hive-agentHeadText { min-width: 0; }
-    .hive-agentTopRight { display: flex; align-items: center; gap: 6px; flex: none; }
-    .hive-agent.is-pinned { border-color: color-mix(in srgb, var(--hive-ink) 45%, var(--hive-line)); box-shadow: inset 3px 0 0 var(--hive-ink); }
-    .hive-agentBadges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 10px; }
-    .hive-catBadge { padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 10%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
-    .hive-tag { padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--hive-text) 6%, transparent); color: var(--hive-muted); font-size: 11.5px; }
-    .hive-srcBadge { padding: 2px 7px; border: 1px solid var(--hive-line); border-radius: 6px; color: var(--hive-muted); font-size: 11.5px; }
-    .hive-pin { padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--hive-warn) 16%, transparent); color: var(--hive-warn); font-size: 11.5px; font-weight: 600; }
+    .hive-agentTopRight { display: flex; align-items: center; gap: 7px; flex: none; }
+    .hive-iconbtn {
+      display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+      border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--hive-muted);
+      font-size: 13px; line-height: 1; cursor: pointer;
+    }
+    .hive-iconbtn:hover { color: var(--hive-warn); background: color-mix(in srgb, var(--hive-warn) 10%, transparent); }
+    .hive-iconbtn[aria-pressed="true"] { color: var(--hive-warn); background: color-mix(in srgb, var(--hive-warn) 12%, transparent); }
+    .hive-agentCard { cursor: pointer; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
+    .hive-agentCard:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--hive-ink) 36%, var(--hive-line)); box-shadow: 0 10px 26px -14px rgba(16, 46, 34, .32); }
+    .hive-agentCard:focus-visible { outline: 2px solid var(--hive-focus); outline-offset: 2px; }
+    .hive-agentBadges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 11px; }
+    .hive-catBadge { padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--hive-ink) 11%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 650; }
+    .hive-tag { padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--hive-text) 6%, transparent); color: var(--hive-muted); font-size: 11.5px; }
+    .hive-srcBadge { padding: 2px 8px; border: 1px solid var(--hive-line); border-radius: 999px; color: var(--hive-muted); font-size: 11.5px; }
+    .hive-pin { padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--hive-warn) 16%, transparent); color: var(--hive-warn); font-size: 11.5px; font-weight: 650; }
+    .hive-agent.is-pinned { border-color: color-mix(in srgb, var(--hive-ink) 42%, var(--hive-line)); box-shadow: inset 3px 0 0 var(--hive-ink); }
     .hive-agentActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: flex-end; }
     .hive-agentFoot { flex-wrap: wrap; }
-    .hive-builtinGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-    .hive-builtin { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px 14px; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface); }
-    .hive-builtinTop { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .hive-builtinDesc { margin: 10px 0 8px !important; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; }
-    .hive-builtinFields { display: flex; flex-direction: column; gap: 6px; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
-    .hive-builtinFields b { color: var(--hive-text); font-weight: 600; }
-    .hive-builtinFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
+    .hive-builtinGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .hive-builtin { display: flex; flex-direction: column; min-width: 0; padding: 20px 22px 16px; border: 1px solid var(--hive-line); border-radius: 14px; background: var(--hive-surface); transition: border-color .16s ease, box-shadow .16s ease; }
+    .hive-builtin:hover { border-color: color-mix(in srgb, var(--hive-ink) 30%, var(--hive-line)); box-shadow: 0 10px 26px -16px rgba(16, 46, 34, .3); }
+    .hive-builtinTop { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .hive-builtinDesc { margin: 11px 0 10px !important; color: var(--hive-text); font-size: 13px; line-height: 1.65; }
+    .hive-builtinFields { display: flex; flex-direction: column; gap: 7px; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
+    .hive-builtinFields b { color: var(--hive-ink-lit); font-weight: 650; }
+    .hive-builtinFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 13px; border-top: 1px solid var(--hive-line); }
     .hive-builtinFoot .hive-caps { margin-top: 0; }
-    .hive-summonPicker { display: flex; flex-direction: column; gap: 6px; }
-    .hive-searchWrap--block { margin-left: 0; width: 100%; display: flex; margin-bottom: 6px; }
-    .hive-searchWrap--block .hive-search { width: 100%; }
-    .hive-summonGroupTitle { margin: 10px 0 2px; color: var(--hive-muted); font-size: 11.5px; font-weight: 650; letter-spacing: .2px; }
-    .hive-summonRow {
-      display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid var(--hive-line);
-      border-radius: 10px; background: var(--hive-surface); color: var(--hive-text); text-align: left; cursor: pointer;
-    }
-    .hive-summonRow:hover { border-color: color-mix(in srgb, var(--hive-ink) 40%, var(--hive-line)); background: color-mix(in srgb, var(--hive-ink) 4%, var(--hive-surface)); }
-    .hive-summonRowText { display: flex; flex-direction: column; min-width: 0; gap: 2px; flex: 1; }
-    .hive-summonRowText b { font-size: 13px; font-weight: 650; }
-    .hive-summonRowText b em { margin-left: 6px; color: var(--hive-muted); font-size: 11px; font-style: normal; font-weight: 500; }
-    .hive-summonRowText small { color: var(--hive-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .hive-summonRowMeta { flex: none; color: var(--hive-muted); font-size: 11.5px; white-space: nowrap; }
     .hive-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--hive-line); padding-bottom: 2px; }
-    .hive-tab {
-      height: 34px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent;
-      color: var(--hive-muted); font-size: 13px; cursor: pointer;
-    }
+    .hive-tab { height: 36px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--hive-muted); font-size: 13px; cursor: pointer; }
     .hive-tab:hover { color: var(--hive-text); }
     .hive-tab.is-on { color: var(--hive-ink-lit); border-bottom-color: var(--hive-ink); font-weight: 650; }
-    .hive-avatarRow { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border: 1px solid var(--hive-line); border-radius: 10px; }
-    .hive-avatarPicks { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-    .hive-emojiRow, .hive-colorRow { display: flex; flex-wrap: wrap; gap: 4px; }
-    .hive-emoji { width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; font-size: 17px; line-height: 1; cursor: pointer; }
+    .hive-avatarRow { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border: 1px solid var(--hive-line); border-radius: 12px; background: color-mix(in srgb, var(--hive-text) 2%, var(--hive-surface)); }
+    .hive-avatarPicks { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+    .hive-emojiRow, .hive-colorRow { display: flex; flex-wrap: wrap; gap: 5px; }
+    .hive-emoji { width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: transparent; font-size: 17px; line-height: 1; cursor: pointer; }
     .hive-emoji:hover { background: color-mix(in srgb, var(--hive-text) 6%, transparent); }
     .hive-emoji.is-on { border-color: var(--hive-ink); background: color-mix(in srgb, var(--hive-ink) 12%, transparent); }
     .hive-color { width: 20px; height: 20px; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
     .hive-color.is-on { border-color: var(--hive-text); box-shadow: 0 0 0 2px var(--hive-surface) inset; }
-    .hive-expertDetail { display: flex; flex-direction: column; gap: 14px; }
-    .hive-expertHead { display: flex; align-items: center; gap: 12px; }
+    .hive-expertDetail { display: flex; flex-direction: column; gap: 16px; }
+    .hive-expertHead { display: flex; align-items: center; gap: 13px; }
+    .hive-expertHeadText { min-width: 0; }
     .hive-expertDesc { margin: 8px 0 0 !important; color: var(--hive-text); font-size: 13.5px; line-height: 1.7; }
-    .hive-readField { display: flex; flex-direction: column; gap: 5px; }
-    .hive-readLabel { color: var(--hive-muted); font-size: 12px; font-weight: 650; }
-    .hive-readValue { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; }
-    .hive-readSection { padding-top: 10px; border-top: 1px solid var(--hive-line); }
+    .hive-truthGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .hive-readField { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .hive-readLabel { color: var(--hive-muted); font-size: 12px; font-weight: 650; letter-spacing: .2px; }
+    .hive-readValue { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; color: var(--hive-text); }
+    .hive-knowledgeList { display: flex; flex-wrap: wrap; gap: 6px; }
+    .hive-knowledgeItem { padding: 3px 9px; border: 1px solid var(--hive-line); border-radius: 8px; background: var(--hive-surface-2); color: var(--hive-text); font-size: 12px; }
+    .hive-readSection { padding-top: 12px; border-top: 1px solid var(--hive-line); }
     .hive-readTitle { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
     .hive-expertEvents { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
     .hive-expertEvents li { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 2px solid var(--hive-line); }
@@ -3729,21 +2612,14 @@ window.__ModuleLoader__.load({
     .hive-expertEvents b { font-size: 12.5px; font-weight: 650; }
     .hive-expertEvents p { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
     .hive-note { margin-top: 10px; color: var(--hive-muted); font-size: 12px; }
+    .hive-agentFacts { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+    .hive-fact { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 10px; border: 1px solid var(--hive-line); border-radius: 9px; background: var(--hive-surface-2); color: var(--hive-muted); font-size: 12px; }
+    .hive-fact b { margin-right: 6px; color: var(--hive-ink-lit); font-weight: 650; }
+    .hive-agentPrompt--empty { color: var(--hive-muted); font-style: italic; }
     @media (max-width: 1100px) {
       .hive-builtinGrid { grid-template-columns: 1fr; }
+      .hive-truthGrid { grid-template-columns: 1fr; }
     }
-
-    /* agent cards */
-    .hive-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-    .hive-agent { display: flex; flex-direction: column; min-width: 0; padding: 20px 21px 16px; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface); }
-    .hive-agentTop { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-    .hive-agentName { font-size: 22px; font-weight: 650; letter-spacing: -.5px; line-height: 1.25; }
-    .hive-ver { color: var(--hive-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-    .hive-agentRole { margin: 5px 0 12px !important; font-size: 13px; font-weight: 500; color: var(--hive-muted); }
-    .hive-agentPrompt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; min-height: 63px; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
-    .hive-caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 15px; }
-    .hive-caps span { padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 9%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
-    .hive-agentFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--hive-line); }
 
     /* empty state */
     .hive-emptyState { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 260px; padding: 34px 22px; border: 1px dashed var(--hive-line-strong); border-radius: 12px; background: color-mix(in srgb, var(--hive-text) 2%, transparent); text-align: center; }

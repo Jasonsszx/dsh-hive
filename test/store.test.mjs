@@ -632,3 +632,73 @@ test('legacy workspace agents are normalised on load', () => {
   }
 });
 
+
+test('新字段：何时唤起、可以做什么、知识库说明与条目会被校验并持久化', () => {
+  const t = setup();
+  try {
+    const created = t.store.applyAction('agent.create', {
+      name: '知识库专家',
+      role: '研究',
+      prompt: '你是知识库专家。',
+      whenToUse: '需要行业资料整理时',
+      canDo: '收集资料、整理证据链',
+      knowledge: '行业报告库与竞品数据库',
+      knowledgeItems: ['行业报告库', '竞品数据库', ' 行业报告库 '],
+    });
+    const agent = created.agent;
+    assert.equal(agent.whenToUse, '需要行业资料整理时');
+    assert.equal(agent.canDo, '收集资料、整理证据链');
+    assert.equal(agent.knowledge, '行业报告库与竞品数据库');
+    assert.deepEqual(agent.knowledgeItems, ['行业报告库', '竞品数据库']);
+    const edited = t.store.applyAction('agent.update', {
+      id: agent.id, expectedVersion: agent.version,
+      name: agent.name, role: agent.role, prompt: agent.prompt,
+      whenToUse: '改为：需要指标分析时',
+      canDo: '写查询并解读结果',
+      knowledge: '指标字典',
+      knowledgeItems: '指标字典\n数据表结构',
+    });
+    assert.equal(edited.agent.whenToUse, '改为：需要指标分析时');
+    assert.equal(edited.agent.canDo, '写查询并解读结果');
+    assert.deepEqual(edited.agent.knowledgeItems, ['指标字典', '数据表结构']);
+    const legacy = t.store.applyAction('agent.create', { name: '旧字段专家', role: '角色', prompt: '提示词' }).agent;
+    assert.equal(legacy.whenToUse, '');
+    assert.equal(legacy.canDo, '');
+    assert.equal(legacy.knowledge, '');
+    assert.deepEqual(legacy.knowledgeItems, []);
+    const tooMany = Array.from({ length: 40 }, (_, i) => `条目${i}`).join('\n');
+    const capped = t.store.applyAction('agent.create', {
+      name: '条目上限专家', role: '角色', prompt: '提示词', knowledgeItems: tooMany,
+    }).agent;
+    assert.equal(capped.knowledgeItems.length, 30);
+    throwsHive(
+      () => t.store.applyAction('agent.create', {
+        name: '过长条目专家', role: '角色', prompt: '提示词', knowledgeItems: ['x'.repeat(201)],
+      }),
+      'VALIDATION',
+    );
+  } finally {
+    t.close();
+  }
+});
+
+test('预置专家与示例 Agent 带有新字段', () => {
+  const t = setup();
+  try {
+    const snap = t.store.snapshot();
+    for (const expert of snap.catalogs.builtinExperts) {
+      assert.ok(expert.whenToUse, expert.name + ' 缺少 whenToUse');
+      assert.ok(expert.canDo, expert.name + ' 缺少 canDo');
+      assert.ok(expert.knowledge, expert.name + ' 缺少 knowledge');
+      assert.ok(Array.isArray(expert.knowledgeItems) && expert.knowledgeItems.length > 0, expert.name + ' 缺少 knowledgeItems');
+    }
+    for (const agent of snap.agents) {
+      assert.ok(agent.whenToUse, agent.name + ' 缺少 whenToUse');
+      assert.ok(agent.canDo, agent.name + ' 缺少 canDo');
+      assert.ok(agent.knowledge, agent.name + ' 缺少 knowledge');
+      assert.ok(Array.isArray(agent.knowledgeItems) && agent.knowledgeItems.length > 0, agent.name + ' 缺少 knowledgeItems');
+    }
+  } finally {
+    t.close();
+  }
+});
