@@ -1866,7 +1866,7 @@ window.__ModuleLoader__.load({
                 'button',
                 {
                   type: 'button',
-                  className: 'hive-btn hive-btn--sm hive-pageAction',
+                  className: 'hive-btn hive-btn--primary hive-btn--sm hive-pageAction',
                   onClick: startNewSkill,
                   title: '打开新的 DSH 会话，把生成 Skill 的提示词发过去',
                 },
