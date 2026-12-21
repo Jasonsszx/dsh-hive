@@ -1148,6 +1148,248 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------- resource centers
 
+    const SKILL_CREATE_PROMPT = [
+      '请在当前 DSH 工作区的 skills 目录下新建一个 Skill：',
+      '',
+      '1. 先确定 skill 的 name（短横线命名，如 code-review）、when（什么时候用）、description（做什么）。',
+      '2. 创建目录 <skill-name>/SKILL.md，frontmatter 包含 name、description、when 三个字段，正文写清楚工作流程、输出格式与约束。',
+      '3. 如果 skill 需要脚本或参考资料，在目录下建 scripts/、references/ 等子目录并放好文件，在 SKILL.md 中引用这些路径。',
+      '4. 完成后把改动清单（新建了哪些文件）列出来。',
+      '',
+      '如果你需要我补充具体要求，请先提问；否则按上面的结构直接创建。',
+    ].join('\n');
+
+    function parseSkillMdClient(raw) {
+      const text = typeof raw === 'string' ? raw : '';
+      let front = {};
+      let body = text;
+      const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+      if (m) {
+        for (const line of m[1].split(/\r?\n/)) {
+          const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+          if (kv) front[kv[1].toLowerCase()] = kv[2].trim().replace(/^["']|["']$/g, '');
+        }
+        body = text.slice(m[0].length);
+      }
+      const files = [...new Set([...body.matchAll(/(?:^|[\s(])((?:scripts|references|assets|templates)\/[A-Za-z0-9_.\-\/]+)/g)].map((x) => x[1]))];
+      const dirs = [...new Set(files.map((f) => f.split('/')[0]))];
+      return { name: front.name || '', when: front.when || front.when_to_use || front.whenToUse || '', description: front.description || '', body: body.trim(), files, dirs };
+    }
+
+    /**
+     * 导入 Skill：选择本地的 Skill 文件夹（包含 SKILL.md），读取后解析 name / when /
+     * description 与 scripts/references 结构。
+     */
+    function SkillImportDialog({ item, snapshot, call, onClose, notify }) {
+      const isEdit = Boolean(item);
+      const [form, setForm] = useState(() => ({
+        name: item ? item.name : '',
+        description: item ? item.description : '',
+        when: item ? item.when || '' : '',
+        content: item ? item.content || '' : '',
+        files: item && Array.isArray(item.files) ? item.files.join('\n') : '',
+      }));
+      const [folder, setFolder] = useState('');
+      const [fileCount, setFileCount] = useState(0);
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const folderRef = useRef(null);
+      const requestIdRef = useRef(null);
+
+      function update(key, value) {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        setFieldErrors((previous) => {
+          if (!previous[key]) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      }
+
+      async function pickFolder(event) {
+        const files = Array.from(event.target.files || []);
+        if (files.length === 0) return;
+        setError('');
+        const skillFile = files.find((f) => /(^|\/)SKILL\.md$/i.test(f.webkitRelativePath || f.name)) || files.find((f) => /^SKILL\.md$/i.test(f.name));
+        if (!skillFile) {
+          setFileCount(files.length);
+          setFolder(files[0] && files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] : '');
+          setError('所选文件夹中没有找到 SKILL.md，请选择包含 SKILL.md 的 Skill 文件夹。');
+          return;
+        }
+        try {
+          const text = await skillFile.text();
+          const parsed = parseSkillMdClient(text);
+          setFolder(files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] : '');
+          setFileCount(files.length);
+          setForm((previous) => ({
+            ...previous,
+            content: text,
+            name: parsed.name || previous.name || (files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] : ''),
+            description: parsed.description || previous.description,
+            when: parsed.when || previous.when,
+            files: parsed.files.length ? parsed.files.join('\n') : previous.files,
+          }));
+        } catch (caught) {
+          setError('读取 SKILL.md 失败：' + (caught && caught.message ? caught.message : '未知错误'));
+        }
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const text = form.content.trim();
+        if (!text) {
+          setFieldErrors({ content: '请选择包含 SKILL.md 的 Skill 文件夹。' });
+          return;
+        }
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const type = isEdit ? 'skill.update' : 'skill.import';
+        const payload = isEdit
+          ? { id: item.id, name: form.name.trim(), description: form.description.trim(), when: form.when.trim(), content: text, files: form.files.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) }
+          : { name: form.name.trim(), description: form.description.trim(), when: form.when.trim(), skillMd: text, files: form.files.split(/\r?\n/).map((x) => x.trim()).filter(Boolean) };
+        const result = await call(type, payload, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '导入失败，请重试。');
+          if (result.fields) setFieldErrors(result.fields);
+          return;
+        }
+        notify(isEdit ? `已更新 Skill「${form.name.trim()}」` : `已导入 Skill「${form.name.trim()}」`);
+        onClose();
+      }
+
+      return h(
+        Dialog,
+        {
+          title: isEdit ? '编辑 Skill' : '导入 Skill',
+          subtitle: '选择本地 Skill 文件夹，自动识别其中的 SKILL.md',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'submit', form: 'hive-skill-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '导入中…' : isEdit ? '保存' : '导入'),
+          ),
+        },
+        h(
+          'form',
+          { id: 'hive-skill-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(FormError, { message: error }),
+          !isEdit
+            ? h(
+                'div',
+                { className: 'hive-field' },
+                h(FieldLabel, { htmlFor: 'hive-skill-folder' }, 'Skill 文件夹'),
+                h(
+                  'div',
+                  { className: 'hive-filePick' },
+                  h('input', {
+                    ref: folderRef,
+                    id: 'hive-skill-folder',
+                    type: 'file',
+                    className: 'hive-fileInput',
+                    multiple: true,
+                    webkitdirectory: '',
+                    // React 用 DOM 属性透传：为兼容浏览器同时设置 directory
+                    directory: '',
+                    onChange: pickFolder,
+                  }),
+                  h(
+                    'button',
+                    { type: 'button', className: 'hive-btn', onClick: () => folderRef.current && folderRef.current.click() },
+                    '选择文件夹…',
+                  ),
+                  h(
+                    'span',
+                    { className: 'hive-fileHint' },
+                    folder ? `已选：${folder}（${fileCount} 个文件）` : '选择一个包含 SKILL.md 的 Skill 文件夹',
+                  ),
+                ),
+              )
+            : null,
+          h(
+            'div',
+            { className: 'hive-formGrid' },
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-skill-name' }, 'Skill 名称（name）'),
+              h('input', {
+                id: 'hive-skill-name',
+                className: 'hive-input',
+                value: form.name,
+                maxLength: 60,
+                placeholder: '来自 SKILL.md 的 name',
+                onChange: (event) => update('name', event.target.value),
+              }),
+              h(FieldError, { message: fieldErrors.name }),
+            ),
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-skill-when' }, '什么时候用（when）'),
+              h('input', {
+                id: 'hive-skill-when',
+                className: 'hive-input',
+                value: form.when,
+                placeholder: '来自 SKILL.md 的 when',
+                onChange: (event) => update('when', event.target.value),
+              }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-desc' }, '描述（description）'),
+            h('textarea', {
+              id: 'hive-skill-desc',
+              className: 'hive-textarea',
+              rows: 2,
+              value: form.description,
+              maxLength: 300,
+              placeholder: '来自 SKILL.md 的 description',
+              onChange: (event) => update('description', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.description }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-content' }, 'SKILL.md 内容'),
+            h('textarea', {
+              id: 'hive-skill-content',
+              className: 'hive-textarea hive-promptBox',
+              rows: 7,
+              value: form.content,
+              placeholder: '选择文件夹后自动读取 SKILL.md，也可手动修改',
+              onChange: (event) => update('content', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.content }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-skill-files' }, '附带文件（每行一个）'),
+            h('textarea', {
+              id: 'hive-skill-files',
+              className: 'hive-textarea',
+              rows: 2,
+              value: form.files,
+              placeholder: 'scripts/check.py\nreferences/rubric.md',
+              onChange: (event) => update('files', event.target.value),
+            }),
+            h('p', { className: 'hive-formNote' }, '从 SKILL.md 中解析出的 scripts / references / assets / templates 路径会自动列出，可手工补充。'),
+          ),
+        ),
+      );
+    }
+
+
     const MCP_JSON_EXAMPLE = JSON.stringify(
       {
         mcpServers: {
