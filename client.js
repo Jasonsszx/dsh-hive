@@ -1,0 +1,3976 @@
+window.__ModuleLoader__.load({
+  id: '@local/dsh-hive',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+    const { useState, useEffect, useRef, useMemo, useCallback } = React;
+    const Fragment = React.Fragment;
+
+    const STATUSES = ['pending', 'working', 'review', 'accepted'];
+    const STATUS_LABEL = { pending: '待认领', working: '执行中', review: '待验收', accepted: '已验收' };
+    const STATUS_COLOR = ['#8a9591', '#5476c8', '#c28c35', '#238763'];
+    const PRIORITY_LABEL = { high: '高', medium: '中', low: '低' };
+    const PRIORITY_COLOR = { high: '#d0664f', medium: '#b59453', low: '#81938b' };
+    const PAGE_TITLES = ['共享任务板', '专家中心', '认领清单'];
+    const SNAPSHOT_URL = '/__dsh-hive/snapshot';
+    const TASK_URL = '/__dsh-hive/task';
+    const AGENT_URL = '/__dsh-hive/agent';
+    const SUBAGENTS_URL = '/__dsh-hive/subagents';
+    const SESSION_URL = '/__dsh-hive/session';
+    const ACTION_URL = '/__dsh-hive/action';
+
+    function uid() {
+      try {
+        if (globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function') {
+          return globalThis.crypto.randomUUID();
+        }
+      } catch {
+        // Fall through to a simple local identifier.
+      }
+      return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    const dateFormats = new Map();
+    function dateFormatFor(timeZone) {
+      const key = timeZone || '';
+      if (!dateFormats.has(key)) {
+        try {
+          dateFormats.set(
+            key,
+            new Intl.DateTimeFormat('sv-SE', {
+              timeZone: timeZone || undefined,
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+              hour12: false,
+            }),
+          );
+        } catch {
+          dateFormats.set(key, null);
+        }
+      }
+      return dateFormats.get(key);
+    }
+
+    function formatFull(iso, timeZone) {
+      if (!iso) return '—';
+      const date = new Date(iso);
+      if (Number.isNaN(date.getTime())) return '—';
+      const formatter = dateFormatFor(timeZone);
+      try {
+        if (formatter) return formatter.format(date);
+        return date.toLocaleString('sv-SE', { hour12: false });
+      } catch {
+        return date.toLocaleString('sv-SE', { hour12: false });
+      }
+    }
+
+    function formatClock(iso, timeZone) {
+      const full = formatFull(iso, timeZone);
+      const match = full.match(/\d{2}:\d{2}/);
+      return match ? match[0] : '—';
+    }
+
+    function nowClock(dateValue) {
+      try {
+        return new Date(dateValue).toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        });
+      } catch {
+        return '';
+      }
+    }
+
+    function isLost(task, snapshot) {
+      if (!task || task.status !== 'working' || !task.heartbeatAt) return false;
+      const heartbeat = Date.parse(task.heartbeatAt);
+      const current = Date.parse(snapshot.now);
+      if (!Number.isFinite(heartbeat) || !Number.isFinite(current)) return false;
+      return current - heartbeat > (snapshot.limits?.lostAfterMs || 300000);
+    }
+
+    function snapshotText(snapshot) {
+      if (!snapshot) return '';
+      const join = (items) => (items && items.length ? items.map((item) => item.name).join('、') : '无');
+      return [
+        `${snapshot.name} · ${snapshot.role} · v${snapshot.version}`,
+        `系统提示词：${snapshot.prompt || ''}`,
+        `可用 Skills：${join(snapshot.skills)}`,
+        `可用 Tools：${join(snapshot.tools)}`,
+        `可用 MCPs：${join(snapshot.mcps)}`,
+      ].join('\n');
+    }
+
+    function capabilitySummary(agent, group, catalogs) {
+      const catalog = catalogs?.[group] || [];
+      const chosen = (agent?.[group] || []).map((id) => catalog.find((entry) => entry.id === id)).filter(Boolean);
+      if (chosen.length === 0) return '无';
+      return chosen.map((entry) => `${entry.name} v${entry.version}：${entry.description}`).join('\n');
+    }
+
+    // ---------------------------------------------------------------- icons
+
+    function HiveMark({ size = 28 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 36 36', 'aria-hidden': 'true', focusable: 'false', className: 'hive-mark' },
+        h('path', {
+          d: 'M18 3.7 30.1 10.7v14L18 31.7 5.9 24.7v-14z',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: '2.1',
+          strokeLinejoin: 'round',
+        }),
+        h('path', {
+          d: 'M18 10.6 24.2 14.2v7.2L18 25l-6.2-3.6v-7.2z',
+          fill: 'currentColor',
+          opacity: '0.92',
+        }),
+        h('circle', { cx: '18', cy: '17.5', r: '2.7', fill: 'var(--dsw-alias-bg-base, #ffffff)' }),
+        h('circle', { cx: '29.4', cy: '8.2', r: '2.2', fill: 'var(--hive-amber, #e3a24d)' }),
+      );
+    }
+
+    function HivePanelIcon({ size = 20 }) {
+      return h(HiveMark, { size });
+    }
+
+    function PlusIcon({ size = 14 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+        h('path', { d: 'M8 2.5v11M2.5 8h11', stroke: 'currentColor', strokeWidth: '1.8', strokeLinecap: 'round' }),
+      );
+    }
+
+    function SearchIcon({ size = 15 }) {
+      return h(
+        'svg',
+        { width: size, height: size, viewBox: '0 0 18 18', 'aria-hidden': 'true', focusable: 'false' },
+        h('circle', { cx: '7.7', cy: '7.7', r: '5.2', fill: 'none', stroke: 'currentColor', strokeWidth: '1.6' }),
+        h('path', { d: 'm11.7 11.7 4 4', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round' }),
+      );
+    }
+
+    function CloseIcon() {
+      return h(
+        'svg',
+        { width: 14, height: 14, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+        h('path', { d: 'm3.2 3.2 9.6 9.6M12.8 3.2 3.2 12.8', stroke: 'currentColor', strokeWidth: '1.8', strokeLinecap: 'round' }),
+      );
+    }
+
+    function BoardIcon() {
+      return h(
+        'svg',
+        { width: 15, height: 15, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+        h('rect', { x: 1.3, y: 2.2, width: 3.4, height: 11.6, rx: 0.9, fill: 'currentColor' }),
+        h('rect', { x: 6.3, y: 2.2, width: 3.4, height: 7.8, rx: 0.9, fill: 'currentColor' }),
+        h('rect', { x: 11.3, y: 2.2, width: 3.4, height: 9.8, rx: 0.9, fill: 'currentColor' }),
+      );
+    }
+
+    function ListIcon() {
+      return h(
+        'svg',
+        { width: 15, height: 15, viewBox: '0 0 16 16', 'aria-hidden': 'true', focusable: 'false' },
+        h('path', {
+          d: 'M1.5 3.2h13M1.5 8h13M1.5 12.8h13',
+          stroke: 'currentColor',
+          strokeWidth: '1.6',
+          strokeLinecap: 'round',
+        }),
+      );
+    }
+
+    function StatusIcon({ index }) {
+      const color = STATUS_COLOR[index];
+      const common = {
+        fill: 'none',
+        stroke: color,
+        strokeWidth: '1.9',
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+      };
+      if (index === 3) {
+        return h(
+          'svg',
+          { width: 17, height: 17, viewBox: '0 0 20 20', 'aria-hidden': 'true', focusable: 'false' },
+          h('circle', { cx: 10, cy: 10, r: 7.8, ...common }),
+          h('path', { d: 'm5.9 10.4 2.8 2.8 5.3-6', ...common }),
+        );
+      }
+      if (index === 2) {
+        return h(
+          'svg',
+          { width: 17, height: 17, viewBox: '0 0 20 20', 'aria-hidden': 'true', focusable: 'false' },
+          h('circle', { cx: 10, cy: 10, r: 7.8, ...common }),
+          h('path', { d: 'M10 5v5.2l3.1 1.9', ...common }),
+        );
+      }
+      if (index === 1) {
+        return h(
+          'svg',
+          { width: 17, height: 17, viewBox: '0 0 20 20', 'aria-hidden': 'true', focusable: 'false' },
+          h('circle', { cx: 10, cy: 10, r: 7.8, ...common }),
+          h('path', { d: 'M10 4.8a5.2 5.2 0 0 1 0 10.4Z', fill: color, stroke: 'none' }),
+        );
+      }
+      return h(
+        'svg',
+        { width: 17, height: 17, viewBox: '0 0 20 20', 'aria-hidden': 'true', focusable: 'false' },
+        h('circle', { cx: 10, cy: 10, r: 7.8, ...common, strokeDasharray: '3 2' }),
+      );
+    }
+
+    function PriorityBadge({ priority }) {
+      const rank = priority === 'high' ? 3 : priority === 'medium' ? 2 : 1;
+      return h(
+        'span',
+        { className: 'hive-priority', title: `优先级：${PRIORITY_LABEL[priority] || priority}` },
+        h(
+          'svg',
+          { width: 14, height: 14, viewBox: '0 0 14 14', 'aria-hidden': 'true', focusable: 'false' },
+          [0, 1, 2].map((bar) =>
+            h('rect', {
+              key: bar,
+              x: bar * 4.5,
+              y: 9 - 3 * bar,
+              width: 3,
+              height: 4 + 3 * bar,
+              rx: 0.7,
+              fill: bar < rank ? PRIORITY_COLOR[priority] : 'var(--hive-track, #dce2df)',
+            }),
+          ),
+        ),
+        h('span', null, PRIORITY_LABEL[priority] || priority),
+      );
+    }
+
+    function Wave() {
+      const paths = Array.from({ length: 26 }, (_, index) => {
+        const d = `M0 ${121 + index * 2.1} C140 ${146 - index * 3.4}, 185 ${-80 + index * 5.6}, 310 ${68 + index * 2.4} S460 ${192 - index * 5.2}, 590 ${-18 + index * 2.8}`;
+        return h('path', { key: index, d, stroke: 'url(#hiveMintWave)', strokeWidth: 0.9, fill: 'none' });
+      });
+      return h(
+        'svg',
+        {
+          className: 'hive-wave',
+          viewBox: '0 0 560 160',
+          preserveAspectRatio: 'none',
+          'aria-hidden': 'true',
+          focusable: 'false',
+        },
+        h(
+          'defs',
+          null,
+          h(
+            'linearGradient',
+            { id: 'hiveMintWave', x1: '0', y1: '0', x2: '1', y2: '0' },
+            h('stop', { offset: '0', stopColor: '#b8f5bd', stopOpacity: '0' }),
+            h('stop', { offset: '.49', stopColor: '#b8f5bd', stopOpacity: '.66' }),
+            h('stop', { offset: '1', stopColor: '#72d6b5', stopOpacity: '.18' }),
+          ),
+        ),
+        paths,
+      );
+    }
+
+    // --------------------------------------------------------------- dialog
+
+    function Dialog({ title, subtitle, onClose, children, footer, wide, bodyId }) {
+      const ref = useRef(null);
+      useEffect(() => {
+        const el = ref.current;
+        if (!el) return undefined;
+        if (typeof el.showModal === 'function') {
+          if (!el.open) el.showModal();
+        } else if (!el.hasAttribute('open')) {
+          el.setAttribute('open', '');
+        }
+        return () => {
+          try {
+            if (el.open) el.close();
+          } catch {
+            // The element may already be disconnected.
+          }
+        };
+      }, []);
+
+      return h(
+        'dialog',
+        {
+          ref,
+          className: `hive-dialog${wide ? ' hive-dialog--wide' : ''}`,
+          'aria-labelledby': 'hive-dialog-title',
+          onCancel: (event) => {
+            event.preventDefault();
+            onClose();
+          },
+          onClick: (event) => {
+            if (event.target === ref.current) onClose();
+          },
+        },
+        h(
+          'header',
+          { className: 'hive-dialogHead' },
+          h(
+            'div',
+            { className: 'hive-dialogHeading' },
+            h('h2', { id: 'hive-dialog-title', className: 'hive-dialogTitle' }, title),
+            subtitle ? h('p', { className: 'hive-dialogSub' }, subtitle) : null,
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'hive-btn hive-btn--ghost hive-btn--sm', onClick: onClose, 'aria-label': '关闭' },
+            h(CloseIcon),
+          ),
+        ),
+        h('div', { className: 'hive-dialogBody', id: bodyId || undefined }, children),
+        footer ? h('footer', { className: 'hive-dialogFoot' }, footer) : null,
+      );
+    }
+
+    function FieldLabel({ htmlFor, children, optional }) {
+      return h(
+        'label',
+        { className: 'hive-fieldLabel', htmlFor },
+        h('span', null, children),
+        optional ? h('span', { className: 'hive-fieldOptional' }, '可选') : null,
+      );
+    }
+
+    function FieldError({ id, message }) {
+      if (!message) return null;
+      return h('div', { className: 'hive-fieldError', id, role: 'alert' }, message);
+    }
+
+    const TASK_FIELD_IDS = {
+      title: 'hive-task-title',
+      category: 'hive-task-category',
+      description: 'hive-task-description',
+      priority: 'hive-task-priority',
+    };
+    function focusFieldForError(fields, map) {
+      const key = map && Object.keys(fields || {}).find((name) => map[name]);
+      if (!key) return;
+      setTimeout(() => {
+        const element = document.getElementById(map[key]);
+        if (element && typeof element.focus === 'function') element.focus();
+      }, 0);
+    }
+
+    function FormError({ message, children }) {
+      if (!message) return null;
+      return h('div', { className: 'hive-formError', role: 'alert' }, h('span', null, message), children || null);
+    }
+
+    function ActionError({ message }) {
+      if (!message) return null;
+      return h('div', { className: 'hive-actionError', role: 'alert' }, message);
+    }
+
+    // ----------------------------------------------------------- create task
+
+    function TaskCreateDialog({ snapshot, call, onClose, onCreated, notify, defaults, forAgent }) {
+      const [form, setForm] = useState(() => ({
+        title: (defaults && defaults.title) || '',
+        category: (defaults && defaults.category) || '',
+        description: (defaults && defaults.description) || '',
+        priority: 'medium',
+      }));
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const requestId = useRef(null);
+
+      const update = (key, value) => {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        setFieldErrors((previous) => {
+          if (!previous[key]) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      };
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const fields = {};
+        const title = form.title.trim();
+        const category = form.category.trim();
+        const description = form.description.trim();
+        if (!title) fields.title = '请输入任务名称。';
+        else if (title.length > 60) fields.title = '任务名称不能超过 60 个字。';
+        if (!category) fields.category = '请输入分类。';
+        else if (category.length > 60) fields.category = '分类不能超过 60 个字。';
+        if (!description) fields.description = '请填写任务说明与验收标准。';
+        if (Object.keys(fields).length > 0) {
+          setFieldErrors(fields);
+          setError('请检查标出的字段后再保存。');
+          focusFieldForError(fields, TASK_FIELD_IDS);
+          return;
+        }
+        if (!requestId.current) requestId.current = uid();
+        setBusy(true);
+        setError('');
+        const result = await call(
+          'task.create',
+          { title, category, description, priority: form.priority },
+          requestId.current,
+        );
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '保存失败，请重试。');
+          if (result.fields) {
+            setFieldErrors(result.fields);
+            focusFieldForError(result.fields, TASK_FIELD_IDS);
+          }
+          return;
+        }
+        const task = result.value.task;
+        if (forAgent && defaults && defaults.agentId) {
+          const claimed = await call('task.claim', {
+            id: task.id,
+            agentId: defaults.agentId,
+            expectedVersion: task.version,
+          });
+          if (!claimed.ok) {
+            notify(`已登记 ${task.id}「${task.title}」，但认领失败：${claimed.error || '请稍后在任务详情中重试。'}`);
+          } else {
+            notify(`${forAgent} 已认领 ${task.id}「${task.title}」`);
+          }
+        } else {
+          notify(`已登记 ${task.id}「${task.title}」`);
+        }
+        onCreated(task);
+      }
+
+      const footer = h(
+        Fragment,
+        null,
+        h('span', { className: 'hive-footHint' }, '保存后进入「待认领」列。'),
+        h('span', { className: 'hive-spacer' }),
+        h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+        h(
+          'button',
+          { type: 'submit', form: 'hive-task-form', className: 'hive-btn hive-btn--primary', disabled: busy },
+          busy ? '保存中…' : '保存',
+        ),
+      );
+
+      return h(
+        Dialog,
+        { title: forAgent ? `登记任务 · ${forAgent}` : '登记任务', subtitle: forAgent ? '已召唤该专家，填写任务后由它来认领执行' : undefined, onClose, footer },
+        h(
+          'form',
+          { id: 'hive-task-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(FormError, { message: error }),
+          h(
+            'div',
+            { className: 'hive-formGrid' },
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-task-title' }, '任务名称'),
+              h('input', {
+                id: 'hive-task-title',
+                className: 'hive-input',
+                value: form.title,
+                maxLength: 60,
+                autoFocus: true,
+                placeholder: '例如：分析本周留存变化',
+                'aria-invalid': fieldErrors.title ? 'true' : undefined,
+                'aria-describedby': fieldErrors.title ? 'hive-task-title-error' : undefined,
+                onChange: (event) => update('title', event.target.value),
+              }),
+              h(FieldError, { id: 'hive-task-title-error', message: fieldErrors.title }),
+            ),
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-task-category' }, '分类'),
+              h('input', {
+                id: 'hive-task-category',
+                className: 'hive-input',
+                value: form.category,
+                maxLength: 60,
+                placeholder: '例如：数据分析',
+                'aria-invalid': fieldErrors.category ? 'true' : undefined,
+                'aria-describedby': fieldErrors.category ? 'hive-task-category-error' : undefined,
+                onChange: (event) => update('category', event.target.value),
+              }),
+              h(FieldError, { id: 'hive-task-category-error', message: fieldErrors.category }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-task-description' }, '任务说明与验收标准'),
+            h('textarea', {
+              id: 'hive-task-description',
+              className: 'hive-textarea',
+              rows: 4,
+              value: form.description,
+              placeholder: '说明要交付什么，以及如何判定完成。',
+              'aria-invalid': fieldErrors.description ? 'true' : undefined,
+              'aria-describedby': fieldErrors.description ? 'hive-task-description-error' : undefined,
+              onChange: (event) => update('description', event.target.value),
+            }),
+            h(FieldError, { id: 'hive-task-description-error', message: fieldErrors.description }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field hive-field--narrow' },
+            h(FieldLabel, { htmlFor: 'hive-task-priority' }, '优先级'),
+            h(
+              'select',
+              {
+                id: 'hive-task-priority',
+                className: 'hive-select',
+                value: form.priority,
+                'aria-invalid': fieldErrors.priority ? 'true' : undefined,
+                'aria-describedby': fieldErrors.priority ? 'hive-task-priority-error' : undefined,
+                onChange: (event) => update('priority', event.target.value),
+              },
+              h('option', { value: 'high' }, '高'),
+              h('option', { value: 'medium' }, '中'),
+              h('option', { value: 'low' }, '低'),
+            ),
+            h(FieldError, { id: 'hive-task-priority-error', message: fieldErrors.priority }),
+          ),
+        ),
+      );
+    }
+
+﻿    // ------------------------------------------------------------ expert editor
+
+    function Avatar({ emoji = '🦉', color = '#2f7d62', size = 46, small = false }) {
+      return h(
+        'span',
+        {
+          className: small ? 'hive-avatar hive-avatar--sm' : 'hive-avatar',
+          style: {
+            width: `${size}px`,
+            height: `${size}px`,
+            borderRadius: `${Math.round(size * 0.28)}px`,
+            background: `color-mix(in srgb, ${color} 14%, var(--hive-surface))`,
+            borderColor: `color-mix(in srgb, ${color} 32%, var(--hive-line))`,
+            fontSize: `${Math.round(size * 0.5)}px`,
+            lineHeight: `${size}px`,
+            color,
+          },
+          'aria-hidden': 'true',
+        },
+        emoji || '🦉',
+      );
+    }
+
+    const EXPERT_FORM_EMPTY = {
+      name: '',
+      role: '',
+      category: '通用',
+      description: '',
+      identity: '',
+      domain: '',
+      methodology: '',
+      prompt: '',
+      tags: '',
+      emoji: '🦉',
+      color: '#2f7d62',
+      skills: [],
+      tools: [],
+      mcps: [],
+    };
+
+    const EXPERT_FIELD_IDS = {
+      name: 'hive-agent-name',
+      role: 'hive-agent-role',
+      description: 'hive-agent-description',
+      identity: 'hive-agent-identity',
+      domain: 'hive-agent-domain',
+      methodology: 'hive-agent-methodology',
+      prompt: 'hive-agent-prompt',
+      tags: 'hive-agent-tags',
+    };
+
+    /**
+     * 新建 / 编辑专家。initial 为预置专家时，表单按它的档案预填，保存时记录
+     * templateId 与「预置专家」来源。
+     */
+    function ExpertEditDialog({ snapshot, agentId, initial, call, onClose, notify, openClaims, onSummon }) {
+      const storedRef = useRef(null);
+      if (storedRef.current === null && agentId) {
+        storedRef.current = snapshot.agents.find((agent) => agent.id === agentId) || undefined;
+      }
+      const stored = storedRef.current;
+      const seed = stored || initial || null;
+      const catalogs = snapshot.catalogs || {};
+      const templates = catalogs.templates || {};
+
+      const [form, setForm] = useState(() => {
+        if (!seed) return { ...EXPERT_FORM_EMPTY };
+        return {
+          name: seed.name || '',
+          role: seed.role || '',
+          category: seed.category || '通用',
+          description: seed.description || '',
+          identity: seed.identity || '',
+          domain: seed.domain || '',
+          methodology: seed.methodology || '',
+          prompt: seed.prompt || '',
+          tags: Array.isArray(seed.tags) ? seed.tags.join('、') : '',
+          emoji: seed.avatarEmoji || '🦉',
+          color: seed.avatarColor || '#2f7d62',
+          skills: [...(seed.skills || [])],
+          tools: [...(seed.tools || [])],
+          mcps: [...(seed.mcps || [])],
+        };
+      });
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const [errorTaskIds, setErrorTaskIds] = useState(null);
+      const [confirmDelete, setConfirmDelete] = useState(false);
+      const [section, setSection] = useState('profile');
+      const versionRef = useRef(stored ? stored.version : null);
+      const requestIdRef = useRef(null);
+      const deleteRequestIdRef = useRef(null);
+      const preset = Object.keys(templates).find((key) => templates[key] === form.prompt) || '';
+      const active = Boolean(stored && !stored.deleted);
+
+      function clearField(name) {
+        setFieldErrors((previous) => {
+          if (!previous[name]) return previous;
+          const next = { ...previous };
+          delete next[name];
+          return next;
+        });
+      }
+
+      function update(key, value) {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        clearField(key);
+      }
+
+      function toggleCapability(group, id) {
+        setForm((previous) => {
+          const current = previous[group];
+          const next = current.includes(id) ? current.filter((value) => value !== id) : [...current, id];
+          return { ...previous, [group]: next };
+        });
+        clearField(group);
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const fields = {};
+        const name = form.name.trim();
+        const role = form.role.trim();
+        const prompt = form.prompt.trim();
+        if (!name) fields.name = '请输入专家名称。';
+        else if (name.length > 60) fields.name = '名称不能超过 60 个字。';
+        if (!role) fields.role = '请输入职称／角色。';
+        else if (role.length > 60) fields.role = '职称不能超过 60 个字。';
+        if (!prompt) fields.prompt = '请输入系统提示词。';
+        if (form.description.trim().length > 600) fields.description = '能力介绍不能超过 600 个字。';
+        if (form.identity.trim().length > 4000) fields.identity = '人设身份不能超过 4000 个字。';
+        if (form.domain.trim().length > 4000) fields.domain = '擅长领域不能超过 4000 个字。';
+        if (form.methodology.trim().length > 8000) fields.methodology = '工作方法不能超过 8000 个字。';
+        if (Object.keys(fields).length > 0) {
+          setFieldErrors(fields);
+          setError('请检查标出的字段后再保存。');
+          if (fields.prompt) setSection('prompt');
+          else if (fields.methodology) setSection('methodology');
+          else setSection('profile');
+          focusFieldForError(fields, EXPERT_FIELD_IDS);
+          return;
+        }
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        setErrorTaskIds(null);
+        const type = stored ? 'agent.update' : 'agent.create';
+        const payload = {
+          name,
+          role,
+          category: form.category,
+          description: form.description.trim(),
+          identity: form.identity.trim(),
+          domain: form.domain.trim(),
+          methodology: form.methodology.trim(),
+          prompt,
+          tags: form.tags.split(/[,，、\s]+/).map((t) => t.trim()).filter(Boolean),
+          avatarEmoji: form.emoji,
+          avatarColor: form.color,
+          skills: form.skills,
+          tools: form.tools,
+          mcps: form.mcps,
+        };
+        if (stored) {
+          payload.id = stored.id;
+          payload.expectedVersion = versionRef.current;
+        } else if (seed && seed.id) {
+          payload.templateId = seed.id;
+          payload.source = 'builtin';
+        }
+        const result = await call(type, payload, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '保存失败，请重试。');
+          if (result.fields) {
+            setFieldErrors(result.fields);
+            focusFieldForError(result.fields, EXPERT_FIELD_IDS);
+          }
+          if (result.taskIds) setErrorTaskIds(result.taskIds);
+          return;
+        }
+        versionRef.current = result.value.agent.version;
+        notify(stored ? '已保存专家配置，新版本对新认领生效。' : '已新增专家，可在列表中召唤。');
+        onClose();
+      }
+
+      async function remove() {
+        if (busy || !stored) return;
+        if (!deleteRequestIdRef.current) deleteRequestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        setErrorTaskIds(null);
+        const result = await call(
+          'agent.delete',
+          { id: stored.id, expectedVersion: versionRef.current },
+          deleteRequestIdRef.current,
+        );
+        setBusy(false);
+        if (!result.ok) {
+          setConfirmDelete(false);
+          setError(result.error || '删除失败，请重试。');
+          if (result.taskIds) setErrorTaskIds(result.taskIds);
+          return;
+        }
+        notify('已删除专家，历史认领记录已保留。');
+        onClose();
+      }
+
+      const capabilityGroups = [
+        { key: 'skills', title: '可用 Skills', hint: '专业技能' },
+        { key: 'tools', title: '可用 Tools', hint: '内置工具' },
+        { key: 'mcps', title: '可用 MCPs', hint: '外部服务' },
+      ];
+
+      const tabs = [
+        { key: 'profile', label: '基本档案' },
+        { key: 'methodology', label: '工作方法' },
+        { key: 'abilities', label: '技能与工具' },
+        { key: 'prompt', label: '系统提示词' },
+      ];
+
+      const footer = confirmDelete
+        ? h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-confirmText' }, `删除专家 ${stored.name}？历史认领记录将保留。`),
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: () => setConfirmDelete(false), disabled: busy }, '取消'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--danger', onClick: remove, disabled: busy }, busy ? '删除中…' : '确认删除'),
+          )
+        : h(
+            Fragment,
+            null,
+            active
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'hive-btn hive-btn--dangerText hive-btn--sm',
+                    onClick: () => setConfirmDelete(true),
+                    disabled: busy,
+                  },
+                  '删除专家',
+                )
+              : null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h(
+              'button',
+              { type: 'submit', form: 'hive-agent-form', className: 'hive-btn hive-btn--primary', disabled: busy },
+              busy ? '保存中…' : stored ? '保存配置' : '创建专家',
+            ),
+          );
+
+      const profileSection = h(
+        Fragment,
+        null,
+        h(
+          'div',
+          { className: 'hive-formGrid' },
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-agent-name' }, '专家名称'),
+            h('input', {
+              id: 'hive-agent-name',
+              className: 'hive-input',
+              value: form.name,
+              maxLength: 60,
+              autoFocus: true,
+              placeholder: '短角色名，例如：文档评审官',
+              'aria-invalid': fieldErrors.name ? 'true' : undefined,
+              'aria-describedby': fieldErrors.name ? 'hive-agent-name-error' : undefined,
+              onChange: (event) => update('name', event.target.value),
+            }),
+            h(FieldError, { id: 'hive-agent-name-error', message: fieldErrors.name }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-agent-role' }, '职称／角色'),
+            h('input', {
+              id: 'hive-agent-role',
+              className: 'hive-input',
+              value: form.role,
+              maxLength: 60,
+              placeholder: '例如：数据分析 · 指标',
+              'aria-invalid': fieldErrors.role ? 'true' : undefined,
+              'aria-describedby': fieldErrors.role ? 'hive-agent-role-error' : undefined,
+              onChange: (event) => update('role', event.target.value),
+            }),
+            h(FieldError, { id: 'hive-agent-role-error', message: fieldErrors.role }),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-avatarRow' },
+          h(Avatar, { emoji: form.emoji, color: form.color, size: 52 }),
+          h(
+            'div',
+            { className: 'hive-avatarPicks' },
+            h(
+              'div',
+              { className: 'hive-emojiRow', role: 'group', 'aria-label': '选择头像图标' },
+              (catalogs.avatarEmojis || ['🦉']).map((emoji) =>
+                h(
+                  'button',
+                  {
+                    key: emoji,
+                    type: 'button',
+                    className: form.emoji === emoji ? 'hive-emoji is-on' : 'hive-emoji',
+                    'aria-pressed': String(form.emoji === emoji),
+                    onClick: () => update('emoji', emoji),
+                  },
+                  emoji,
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'hive-colorRow', role: 'group', 'aria-label': '选择头像底色' },
+              (catalogs.avatarColors || ['#2f7d62']).map((color) =>
+                h('button', {
+                  key: color,
+                  type: 'button',
+                  className: form.color === color ? 'hive-color is-on' : 'hive-color',
+                  style: { background: color },
+                  'aria-label': `头像底色 ${color}`,
+                  'aria-pressed': String(form.color === color),
+                  onClick: () => update('color', color),
+                }),
+              ),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-formGrid' },
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-agent-category' }, '分类'),
+            h(
+              'select',
+              {
+                id: 'hive-agent-category',
+                className: 'hive-select hive-selectBlock',
+                value: form.category,
+                onChange: (event) => update('category', event.target.value),
+              },
+              (catalogs.expertCategories || ['通用']).map((category) =>
+                h('option', { key: category, value: category }, category),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-agent-tags' }, '标签'),
+            h('input', {
+              id: 'hive-agent-tags',
+              className: 'hive-input',
+              value: form.tags,
+              placeholder: '用逗号分隔，例如：评审、质量',
+              onChange: (event) => update('tags', event.target.value),
+            }),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-description' }, '能力介绍'),
+          h('textarea', {
+            id: 'hive-agent-description',
+            className: 'hive-textarea',
+            rows: 2,
+            value: form.description,
+            placeholder: '这位专家擅长什么、适合处理哪类任务（卡片上显示）',
+            onChange: (event) => update('description', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-description-error', message: fieldErrors.description }),
+        ),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-identity' }, '人设身份'),
+          h('textarea', {
+            id: 'hive-agent-identity',
+            className: 'hive-textarea',
+            rows: 2,
+            value: form.identity,
+            placeholder: '写“是谁 + 有什么背景”，例如：有 10 年经验的后端工程师，熟悉 Go 与 Java',
+            onChange: (event) => update('identity', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-identity-error', message: fieldErrors.identity }),
+        ),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-domain' }, '擅长领域'),
+          h('textarea', {
+            id: 'hive-agent-domain',
+            className: 'hive-textarea',
+            rows: 2,
+            value: form.domain,
+            placeholder: '写清边界：做什么、不做什么',
+            onChange: (event) => update('domain', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-domain-error', message: fieldErrors.domain }),
+        ),
+      );
+
+      const methodologySection = h(
+        'div',
+        { className: 'hive-field' },
+        h(FieldLabel, { htmlFor: 'hive-agent-methodology' }, '工作方法'),
+        h('textarea', {
+          id: 'hive-agent-methodology',
+          className: 'hive-textarea',
+          rows: 7,
+          value: form.methodology,
+          placeholder: '这位专家拿到任务后的固定步骤、输出格式与约束，能举例最好',
+          onChange: (event) => update('methodology', event.target.value),
+        }),
+        h(FieldError, { id: 'hive-agent-methodology-error', message: fieldErrors.methodology }),
+        h('p', { className: 'hive-formNote' }, '工作方法会随专家配置保存，并在认领任务时一并写入快照，方便追溯当时的配置。'),
+      );
+
+      const abilitiesSection = h(
+        Fragment,
+        null,
+        capabilityGroups.map((group) =>
+          h(
+            'section',
+            { className: 'hive-capGroup', key: group.key },
+            h(
+              'div',
+              { className: 'hive-capHead' },
+              h('b', null, group.title),
+              h('small', null, group.hint),
+              h('small', { className: 'hive-capCount' }, `已选 ${form[group.key].length} / ${(catalogs[group.key] || []).length}`),
+            ),
+            h(
+              'div',
+              { className: 'hive-picks' },
+              (catalogs[group.key] || []).map((entry) =>
+                h(
+                  'label',
+                  {
+                    key: entry.id,
+                    className: 'hive-pick',
+                    title: `${entry.description} · v${entry.version}`,
+                  },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: form[group.key].includes(entry.id),
+                    onChange: () => toggleCapability(group.key, entry.id),
+                  }),
+                  h('span', null, entry.name),
+                ),
+              ),
+            ),
+            h(FieldError, { message: fieldErrors[group.key] }),
+          ),
+        ),
+      );
+
+      const promptSection = h(
+        Fragment,
+        null,
+        h(
+          'div',
+          { className: 'hive-presetRow' },
+          h('span', { className: 'hive-fieldLabel' }, '预设系统提示词'),
+          h(
+            'select',
+            {
+              className: 'hive-select hive-presetSelect',
+              'aria-label': '套用提示词模板',
+              value: preset,
+              onChange: (event) => {
+                if (event.target.value) update('prompt', templates[event.target.value]);
+              },
+            },
+            h('option', { value: '' }, '自定义提示词'),
+            Object.keys(templates).map((key) => h('option', { key, value: key }, key)),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-agent-prompt' }, '系统提示词'),
+          h('textarea', {
+            id: 'hive-agent-prompt',
+            className: 'hive-textarea hive-promptBox',
+            rows: 8,
+            value: form.prompt,
+            placeholder: '选择模板或直接填写角色、任务边界和输出要求',
+            'aria-invalid': fieldErrors.prompt ? 'true' : undefined,
+            'aria-describedby': fieldErrors.prompt ? 'hive-agent-prompt-error' : undefined,
+            onChange: (event) => update('prompt', event.target.value),
+          }),
+          h(FieldError, { id: 'hive-agent-prompt-error', message: fieldErrors.prompt }),
+        ),
+        h('p', { className: 'hive-formNote' }, '仅勾选的能力可用。保存后生成新版本，对新认领的任务生效；执行中的任务沿用原快照。'),
+      );
+
+      return h(
+        Dialog,
+        {
+          title: stored ? '编辑专家' : '创建专家',
+          subtitle: stored
+            ? `配置版本 v${stored.version} · 修改后对新认领生效`
+            : seed
+              ? `基于预置专家「${seed.name}」创建，可继续调整`
+              : '像 WorkBuddy 专家一样，用人设 + 方法论 + 工具链描述一位成员',
+          onClose,
+          footer,
+          wide: true,
+        },
+        h(
+          'form',
+          { id: 'hive-agent-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(
+            FormError,
+            { message: error },
+            errorTaskIds && errorTaskIds.length > 0 && active
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'hive-btn hive-btn--sm hive-errorAction',
+                    onClick: () => {
+                      onClose();
+                      openClaims(stored.id);
+                    },
+                  },
+                  '查看认领清单',
+                )
+              : null,
+          ),
+          h(
+            'div',
+            { className: 'hive-tabs', role: 'tablist', 'aria-label': '专家配置分区' },
+            tabs.map((tab) =>
+              h(
+                'button',
+                {
+                  key: tab.key,
+                  type: 'button',
+                  role: 'tab',
+                  'aria-selected': String(section === tab.key),
+                  className: section === tab.key ? 'hive-tab is-on' : 'hive-tab',
+                  onClick: () => setSection(tab.key),
+                },
+                tab.label,
+              ),
+            ),
+          ),
+          section === 'profile' ? profileSection : null,
+          section === 'methodology' ? methodologySection : null,
+          section === 'abilities' ? abilitiesSection : null,
+          section === 'prompt' ? promptSection : null,
+        ),
+      );
+    }
+
+    // ------------------------------------------------------- subagent sessions
+
+    function formatEpoch(ms, timeZone) {
+      if (ms === null || ms === undefined) return '—';
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '—';
+      return formatFull(date.toISOString(), timeZone);
+    }
+
+    function SubagentSessionsSection({ task, snapshot, call, openSession, onSuccess }) {
+      const timeZone = snapshot.workspace.timezone;
+      const [state, setState] = useState({
+        loading: true, error: '', items: [], available: true, message: '', total: 0,
+      });
+      const [activeId, setActiveId] = useState('');
+      const [transcript, setTranscript] = useState({ loading: false, error: '', data: null, id: '' });
+      const [linkBusyId, setLinkBusyId] = useState('');
+      const [linkError, setLinkError] = useState('');
+      const autoPicked = useRef(false);
+      const transcriptSeq = useRef(0);
+      const loadSeq = useRef(0);
+
+      const loadSessions = useCallback(async () => {
+        const seq = loadSeq.current + 1;
+        loadSeq.current = seq;
+        try {
+          const response = await fetch(`${SUBAGENTS_URL}?taskId=${encodeURIComponent(task.id)}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (seq !== loadSeq.current) return;
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '读取子智能体会话失败。');
+          }
+          const value = body.value || {};
+          setState({
+            loading: false,
+            error: '',
+            items: Array.isArray(value.items) ? value.items : [],
+            available: value.available !== false,
+            message: value.message || '',
+            total: value.totalSubagentSessions || 0,
+          });
+        } catch (error) {
+          if (seq !== loadSeq.current) return;
+          setState((previous) => ({
+            ...previous,
+            loading: false,
+            error: error instanceof Error ? error.message : '读取子智能体会话失败。',
+          }));
+        }
+      }, [task.id]);
+
+      useEffect(() => {
+        loadSessions();
+      }, [loadSessions, task.version]);
+
+      useEffect(() => {
+        if (autoPicked.current || state.loading || state.error || !state.available) return;
+        const items = state.items;
+        if (!items.length) return;
+        autoPicked.current = true;
+        const preferred = items.find((item) => item.linked)
+          || items.find((item) => item.matched)
+          || items[0];
+        if (preferred) setActiveId(preferred.id);
+      }, [state]);
+
+      const loadTranscript = useCallback(async (id) => {
+        const seq = transcriptSeq.current + 1;
+        transcriptSeq.current = seq;
+        setTranscript({ loading: true, error: '', data: null, id });
+        try {
+          const response = await fetch(`${SESSION_URL}?id=${encodeURIComponent(id)}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (seq !== transcriptSeq.current) return;
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '读取子智能体会话失败。');
+          }
+          setTranscript({ loading: false, error: '', data: body.value, id });
+        } catch (error) {
+          if (seq !== transcriptSeq.current) return;
+          setTranscript({
+            loading: false,
+            error: error instanceof Error ? error.message : '读取子智能体会话失败。',
+            data: null,
+            id,
+          });
+        }
+      }, []);
+
+      useEffect(() => {
+        if (activeId) loadTranscript(activeId);
+      }, [activeId, loadTranscript]);
+
+      async function toggleLink(item) {
+        if (linkBusyId) return;
+        setLinkBusyId(item.id);
+        setLinkError('');
+        const result = await call(
+          item.linked ? 'task.unlinkSession' : 'task.linkSession',
+          { id: task.id, sessionId: item.id, sessionTitle: item.title, expectedVersion: task.version },
+          uid(),
+        );
+        setLinkBusyId('');
+        if (!result.ok) {
+          setLinkError(result.error || '关联子智能体会话失败，请重试。');
+          return;
+        }
+        onSuccess(item.linked ? '已取消关联子智能体会话。' : '已关联子智能体会话。');
+      }
+
+      function renderMessage(message) {
+        if (message.role === 'tool') {
+          return h(
+            'li',
+            { key: `ev-${message.seq}`, className: 'hive-smsg hive-smsg--tool' },
+            h(
+              'details',
+              { className: 'hive-toolCall' },
+              h(
+                'summary',
+                null,
+                h('span', { className: `hive-toolTag${message.isError ? ' is-error' : ''}` }, message.isError ? '工具 · 失败' : '工具'),
+                h('span', { className: 'hive-toolName' }, message.name),
+                h('time', null, formatEpoch(message.time, timeZone)),
+              ),
+              message.arguments
+                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-toolLabel' }, '调用参数'), h('pre', { className: 'hive-pre hive-toolPre' }, message.arguments))
+                : null,
+              message.result
+                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-toolLabel' }, '返回结果'), h('pre', { className: 'hive-pre hive-toolPre' }, message.result))
+                : null,
+              !message.arguments && !message.result
+                ? h('div', { className: 'hive-toolBlock' }, h('span', { className: 'hive-muted' }, '没有可显示的调用详情。'))
+                : null,
+            ),
+          );
+        }
+        const isUser = message.role === 'user';
+        return h(
+          'li',
+          { key: `ev-${message.seq}`, className: `hive-smsg ${isUser ? 'hive-smsg--user' : 'hive-smsg--assistant'}` },
+          h(
+            'div',
+            { className: 'hive-smsgHead' },
+            h('span', { className: 'hive-smsgRole' }, isUser ? '用户' : '助手'),
+            h('time', null, formatEpoch(message.time, timeZone)),
+          ),
+          h('p', { className: 'hive-smsgText' }, message.text),
+        );
+      }
+
+      const currentTranscript = transcript.id === activeId ? transcript : { loading: true, error: '', data: null, id: activeId };
+      const items = state.items;
+      const related = items.some((item) => item.linked || item.matched);
+
+      let bodyNode = null;
+      if (state.loading) {
+        bodyNode = h('div', { className: 'hive-subagentLoading' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在读取子智能体会话…');
+      } else if (state.error) {
+        bodyNode = h(
+          'div',
+          { className: 'hive-inlineWarn' },
+          h('span', null, state.error),
+          h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: loadSessions }, '重试'),
+        );
+      } else if (!state.available) {
+        bodyNode = h('div', { className: 'hive-emptyMini' }, state.message || '当前无法读取子智能体会话。');
+      } else if (items.length === 0) {
+        bodyNode = h(
+          'div',
+          { className: 'hive-emptyMini' },
+          '还没有子智能体会话。在 DSH 里通过 subagent 创建子智能体后，它的会话会出现在这里。',
+        );
+      } else {
+        bodyNode = h(
+          Fragment,
+          null,
+          !related
+            ? h(
+                'p',
+                { className: 'hive-subagentNote' },
+                '没有找到与任务编号或标题直接匹配的子智能体会话，下面显示本机最近的子智能体会话；你可以手动关联到当前任务。',
+              )
+            : null,
+          h(
+            'div',
+            { className: 'hive-sessionList' },
+            items.map((item) =>
+              h(
+                'div',
+                {
+                  key: item.id,
+                  className: `hive-sessionItem${item.id === activeId ? ' is-active' : ''}${item.linked ? ' is-linked' : ''}`,
+                },
+                h(
+                  'div',
+                  { className: 'hive-sessionMain' },
+                  h(
+                    'div',
+                    { className: 'hive-sessionTitleRow' },
+                    h('span', { className: 'hive-sessionGlyph', 'aria-hidden': 'true' }, '◈'),
+                    h('strong', { className: 'hive-sessionName' }, item.title),
+                    item.linked ? h('span', { className: 'hive-badge hive-badge--linked' }, '已关联') : null,
+                    item.matched ? h('span', { className: 'hive-badge hive-badge--matched' }, '匹配任务') : null,
+                    item.live ? h('span', { className: 'hive-badge' }, '运行中') : null,
+                  ),
+                  h(
+                    'div',
+                    { className: 'hive-sessionMeta' },
+                    h('span', null, '子智能体'),
+                    ' · ',
+                    formatEpoch(item.createdAt, timeZone),
+                    ' · ',
+                    h('span', { className: 'hive-mono', title: item.id }, `${String(item.id).slice(0, 8)}…`),
+                    item.cwd ? ` · ${item.cwd}` : '',
+                  ),
+                  item.summary ? h('p', { className: 'hive-sessionSummary' }, item.summary) : null,
+                ),
+                h(
+                  'div',
+                  { className: 'hive-sessionActions' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'hive-btn hive-btn--sm',
+                      'aria-expanded': item.id === activeId ? 'true' : 'false',
+                      onClick: () => setActiveId((current) => (current === item.id ? '' : item.id)),
+                    },
+                    item.id === activeId ? '收起会话' : '查看会话',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `hive-btn hive-btn--sm${item.linked ? ' hive-btn--dangerText' : ''}`,
+                      disabled: Boolean(linkBusyId),
+                      onClick: () => toggleLink(item),
+                    },
+                    linkBusyId === item.id ? '处理中…' : item.linked ? '取消关联' : '关联到任务',
+                  ),
+                  openSession
+                    ? h(
+                        'button',
+                        { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => openSession(item.id) },
+                        '在 DSH 打开',
+                      )
+                    : null,
+                ),
+              ),
+            ),
+          ),
+          linkError ? h('div', { className: 'hive-actionError', role: 'alert' }, linkError) : null,
+          activeId
+            ? currentTranscript.loading
+              ? h('div', { className: 'hive-subagentLoading' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载会话内容…')
+              : currentTranscript.error
+                ? h(
+                    'div',
+                    { className: 'hive-inlineWarn' },
+                    h('span', null, currentTranscript.error),
+                    h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => loadTranscript(activeId) }, '重试'),
+                  )
+                : currentTranscript.data
+                  ? h(
+                      'div',
+                      { className: 'hive-transcript', role: 'region', 'aria-label': `子智能体会话：${currentTranscript.data.title}` },
+                      h(
+                        'div',
+                        { className: 'hive-transcriptHead' },
+                        h(
+                          'div',
+                          { className: 'hive-transcriptHeading' },
+                          h('strong', null, currentTranscript.data.title),
+                          h('span', { className: 'hive-transcriptMeta' }, `子智能体会话 · ${String(currentTranscript.data.id).slice(0, 8)}…`),
+                        ),
+                        h(
+                          'div',
+                          { className: 'hive-transcriptActions' },
+                          h(
+                            'button',
+                            { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => loadTranscript(activeId) },
+                            '刷新会话',
+                          ),
+                          openSession
+                            ? h(
+                                'button',
+                                { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => openSession(currentTranscript.data.id) },
+                                '在 DSH 打开',
+                              )
+                            : null,
+                        ),
+                      ),
+                      currentTranscript.data.messages.length === 0
+                        ? h('div', { className: 'hive-emptyMini' }, '这个子智能体会话还没有可显示的用户或助手消息。')
+                        : h('ol', { className: 'hive-sessionMsgs' }, currentTranscript.data.messages.map(renderMessage)),
+                      currentTranscript.data.truncated
+                        ? h(
+                            'div',
+                            { className: 'hive-transcriptFoot' },
+                            `共 ${currentTranscript.data.totalEntries} 条记录，仅显示 ${currentTranscript.data.shownEntries} 条。`,
+                          )
+                        : null,
+                    )
+                  : null
+            : null,
+        );
+      }
+
+      return h(
+        'section',
+        { className: 'hive-subagentSection', 'aria-label': '子智能体会话' },
+        h(
+          'div',
+          { className: 'hive-subagentHead' },
+          h('h3', { className: 'hive-subagentTitle' }, '子智能体会话'),
+          h(
+            'div',
+            { className: 'hive-subagentHeadRight' },
+            h('span', { className: 'hive-subagentHint' }, state.loading ? '读取中…' : '来自 DSH 真实子智能体'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--ghost hive-btn--sm', onClick: loadSessions, disabled: state.loading }, '刷新'),
+          ),
+        ),
+        bodyNode,
+      );
+    }
+
+    // ------------------------------------------------------------ task detail
+
+    function TaskDetailDialog({ taskId, snapshot, call, onClose, notify, openSession }) {
+      const [detail, setDetail] = useState(null);
+      const [loading, setLoading] = useState(true);
+      const [loadError, setLoadError] = useState('');
+      const [eventLimit, setEventLimit] = useState(50);
+      const [note, setNote] = useState('');
+      const [deliverable, setDeliverable] = useState('');
+      const [claimAgentId, setClaimAgentId] = useState('');
+      const [actionError, setActionError] = useState('');
+      const [successNote, setSuccessNote] = useState('');
+      const [pendingAction, setPendingAction] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [releaseOpen, setReleaseOpen] = useState(false);
+      const [releaseReason, setReleaseReason] = useState('');
+      const loadSeq = useRef(0);
+      const lastAttemptRef = useRef(null);
+      const timeZone = snapshot.workspace.timezone;
+      const agents = snapshot.agents;
+      const activeAgents = agents.filter((agent) => !agent.deleted);
+      const agentMap = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
+
+      const loadDetail = useCallback(async () => {
+        const seq = loadSeq.current + 1;
+        loadSeq.current = seq;
+        try {
+          const response = await fetch(`${TASK_URL}?id=${encodeURIComponent(taskId)}&limit=${eventLimit}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (seq !== loadSeq.current) return;
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || '加载任务详情失败。');
+          }
+          setDetail(body.value);
+          setLoadError('');
+        } catch (error) {
+          if (seq !== loadSeq.current) return;
+          setLoadError(error instanceof Error ? error.message : '加载任务详情失败。');
+        } finally {
+          if (seq === loadSeq.current) setLoading(false);
+        }
+      }, [taskId, eventLimit]);
+
+      useEffect(() => {
+        loadDetail();
+      }, [loadDetail, snapshot.revision]);
+
+      const status = detail?.task.status;
+      useEffect(() => {
+        setNote('');
+        setDeliverable('');
+        setActionError('');
+        setReleaseOpen(false);
+        setReleaseReason('');
+        setClaimAgentId('');
+      }, [status]);
+
+      useEffect(() => {
+        if (!successNote) return undefined;
+        const timer = setTimeout(() => setSuccessNote(''), 4500);
+        return () => clearTimeout(timer);
+      }, [successNote]);
+
+      async function sendAction(type, payload, successMessage) {
+        if (busy || !detail) return false;
+        const task = detail.task;
+        const fullPayload = { ...payload, id: task.id, expectedVersion: task.version };
+        const key = `${type}|${JSON.stringify(fullPayload)}`;
+        const last = lastAttemptRef.current;
+        const requestId = last && last.key === key && last.uncertain ? last.requestId : uid();
+        lastAttemptRef.current = { key, requestId, uncertain: false };
+        setBusy(true);
+        setPendingAction(type);
+        setActionError('');
+        setSuccessNote('');
+        const result = await call(type, fullPayload, requestId);
+        setBusy(false);
+        setPendingAction('');
+        if (!result.ok) {
+          lastAttemptRef.current.uncertain = result.code === 'NETWORK';
+          setActionError(result.error || '操作失败，请重试。');
+          return false;
+        }
+        lastAttemptRef.current = null;
+        if (result.value && result.value.task) {
+          setDetail((previous) => (previous ? { ...previous, task: result.value.task } : previous));
+        }
+        setNote('');
+        setDeliverable('');
+        setReleaseOpen(false);
+        setReleaseReason('');
+        setSuccessNote(successMessage);
+        return true;
+      }
+
+      async function claim() {
+        if (!claimAgentId) {
+          setActionError('请先选择一个 Agent 身份。');
+          return;
+        }
+        const agent = agentMap.get(claimAgentId);
+        const ok = await sendAction('task.claim', { agentId: claimAgentId }, `${agent ? agent.name : 'Agent'} 已认领任务。`);
+        if (ok) setClaimAgentId('');
+      }
+
+      async function appendRecord() {
+        if (!detail) return;
+        const text = note.trim();
+        if (!text) {
+          setActionError('请填写执行记录。');
+          return;
+        }
+        await sendAction('task.append', { agentId: detail.task.claimedBy, text }, '已追加执行记录。');
+      }
+
+      async function submitResult() {
+        if (!detail) return;
+        const text = deliverable.trim();
+        if (!text) {
+          setActionError('请填写交付成果。');
+          return;
+        }
+        await sendAction('task.submit', { agentId: detail.task.claimedBy, text }, '已提交，等待管理员验收。');
+      }
+
+      async function acceptTask() {
+        if (!detail) return;
+        const comment = note.trim();
+        if (!comment) {
+          setActionError('请填写验收意见。');
+          return;
+        }
+        await sendAction('task.accept', { comment }, '已验收通过。');
+      }
+
+      async function returnTask() {
+        if (!detail) return;
+        const reason = note.trim();
+        if (!reason) {
+          setActionError('请填写退回原因。');
+          return;
+        }
+        await sendAction('task.return', { reason }, '已退回，任务回到执行中。');
+      }
+
+      async function heartbeat() {
+        if (!detail) return;
+        await sendAction('task.heartbeat', { agentId: detail.task.claimedBy }, '已刷新心跳。');
+      }
+
+      async function releaseTask() {
+        if (!detail) return;
+        const reason = releaseReason.trim();
+        if (!reason) {
+          setActionError('请填写释放原因。');
+          return;
+        }
+        await sendAction('task.release', { reason }, '已释放任务，回到待认领。');
+      }
+
+      if (!detail) {
+        return h(
+          Dialog,
+          { title: taskId, onClose, wide: true },
+          loading
+            ? h('div', { className: 'hive-loadingBody' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载任务详情…')
+            : h(
+                'div',
+                { className: 'hive-emptyState' },
+                h('p', null, loadError || '加载任务详情失败。'),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'hive-btn hive-btn--primary',
+                    onClick: () => {
+                      setLoading(true);
+                      loadDetail();
+                    },
+                  },
+                  '重试',
+                ),
+              ),
+        );
+      }
+
+      const task = detail.task;
+      const statusIndex = STATUSES.indexOf(task.status);
+      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+      const lost = isLost(task, snapshot);
+      const claimedName = task.claimedBy
+        ? `${agent?.name || task.snapshot?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`
+        : '暂无认领';
+      const claimAgent = claimAgentId ? agentMap.get(claimAgentId) : null;
+      const errorNode = actionError ? h(ActionError, { message: actionError }) : null;
+      const timeRows = [
+        ['登记时间', task.createdAt],
+        ['认领时间', task.claimedAt],
+        ['完成时间', task.submittedAt],
+        ['验收完成时间', task.acceptedAt],
+      ];
+
+      let actionBox = null;
+      if (task.status === 'pending') {
+        actionBox = h(
+          'div',
+          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
+          h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-claim-agent' }, '模拟 Agent 自主认领'),
+          h(
+            'select',
+            {
+              id: 'hive-claim-agent',
+              className: 'hive-select hive-selectBlock',
+              value: claimAgentId,
+              disabled: busy,
+              onChange: (event) => {
+                setClaimAgentId(event.target.value);
+                setActionError('');
+              },
+            },
+            h('option', { value: '' }, '选择认领身份'),
+            activeAgents.map((item) => h('option', { key: item.id, value: item.id }, `${item.name} · ${item.role}`)),
+          ),
+          h(
+            'div',
+            { className: 'hive-actionRow' },
+            h(
+              'button',
+              { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: claim },
+              pendingAction === 'task.claim' ? '认领中…' : '确认认领',
+            ),
+            h('span', { className: 'hive-actionHint' }, claimAgent ? `将记录 ${claimAgent.name} 当前的提示词与能力快照。` : '身份选择用于本地演示。'),
+          ),
+          errorNode,
+        );
+      } else if (task.status === 'working') {
+        actionBox = h(
+          'div',
+          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
+          h(
+            'section',
+            { className: 'hive-actionSection' },
+            h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-note' }, '追加执行记录'),
+            h('p', { className: 'hive-actionHint' }, '记录一条进展或补充说明；不会改变任务状态，也不会送验。'),
+            h('textarea', {
+              id: 'hive-task-note',
+              className: 'hive-textarea',
+              rows: 2,
+              value: note,
+              placeholder: '记录一条进展或补充说明…',
+              onChange: (event) => {
+                setNote(event.target.value);
+                setActionError('');
+              },
+            }),
+            h(
+              'div',
+              { className: 'hive-actionRow' },
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn', disabled: busy, onClick: appendRecord },
+                pendingAction === 'task.append' ? '追加中…' : '追加记录',
+              ),
+              h('span', { className: 'hive-spacer' }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--ghost hive-btn--sm',
+                  disabled: busy,
+                  title: '更新最近心跳时间',
+                  onClick: heartbeat,
+                },
+                pendingAction === 'task.heartbeat' ? '刷新中…' : '刷新心跳',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--dangerText hive-btn--sm',
+                  disabled: busy,
+                  onClick: () => {
+                    setReleaseOpen((value) => !value);
+                    setActionError('');
+                  },
+                },
+                '释放任务',
+              ),
+            ),
+          ),
+          h(
+            'section',
+            { className: 'hive-actionSection hive-deliverableSection' },
+            h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-deliverable' }, '交付成果'),
+            h('p', { className: 'hive-actionHint' }, '提交后任务进入「待验收」，由管理员验收。'),
+            h('textarea', {
+              id: 'hive-task-deliverable',
+              className: 'hive-textarea',
+              rows: 3,
+              value: deliverable,
+              placeholder: '填写要提交给管理员验收的成果…',
+              onChange: (event) => {
+                setDeliverable(event.target.value);
+                setActionError('');
+              },
+            }),
+            h(
+              'div',
+              { className: 'hive-actionRow' },
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: submitResult },
+                pendingAction === 'task.submit' ? '提交中…' : '提交成果并送验',
+              ),
+            ),
+          ),
+          errorNode,
+          releaseOpen
+            ? h(
+                'div',
+                { className: 'hive-releaseBox' },
+                h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-release-reason' }, '释放原因（必填）'),
+                h('textarea', {
+                  id: 'hive-release-reason',
+                  className: 'hive-textarea',
+                  rows: 2,
+                  value: releaseReason,
+                  placeholder: '例如：心跳超时，已与负责人确认可重新认领。',
+                  onChange: (event) => {
+                    setReleaseReason(event.target.value);
+                    setActionError('');
+                  },
+                }),
+                h(
+                  'div',
+                  { className: 'hive-actionRow' },
+                  h('button', { type: 'button', className: 'hive-btn hive-btn--danger', disabled: busy, onClick: releaseTask }, pendingAction === 'task.release' ? '释放中…' : '确认释放'),
+                  h('button', { type: 'button', className: 'hive-btn', disabled: busy, onClick: () => setReleaseOpen(false) }, '取消'),
+                  h('span', { className: 'hive-actionHint' }, '旧轮次记录保留，任务回到待认领。'),
+                ),
+              )
+            : null,
+        );
+      } else if (task.status === 'review') {
+        actionBox = h(
+          'div',
+          { className: 'hive-actionBox', 'aria-busy': busy ? 'true' : undefined },
+          h('label', { className: 'hive-fieldLabel', htmlFor: 'hive-task-note' }, '验收意见'),
+          h('textarea', {
+            id: 'hive-task-note',
+            className: 'hive-textarea',
+            rows: 3,
+            value: note,
+            placeholder: '填写验收意见，或说明需要修改的原因…',
+            onChange: (event) => {
+              setNote(event.target.value);
+              setActionError('');
+            },
+          }),
+          errorNode,
+          h(
+            'div',
+            { className: 'hive-actionRow' },
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', disabled: busy, onClick: acceptTask }, pendingAction === 'task.accept' ? '验收中…' : '验收通过'),
+            h('button', { type: 'button', className: 'hive-btn', disabled: busy, onClick: returnTask }, pendingAction === 'task.return' ? '退回中…' : '退回修改'),
+          ),
+        );
+      }
+
+      const eventNodes = [];
+      let previousRound = null;
+      for (const event of detail.events) {
+        if (event.round !== previousRound) {
+          eventNodes.push(
+            h('div', { className: 'hive-roundLabel', key: `round-${event.seq}` }, event.round === 0 ? '登记' : `第 ${event.round} 轮`),
+          );
+          previousRound = event.round;
+        }
+        const submissionNo = event.meta && event.meta.submissionNo;
+        let eventTitle = event.title;
+        if (event.kind === 'task.submitted' && submissionNo) {
+          eventTitle = `${event.title} · 第 ${submissionNo} 版`;
+        } else if (event.kind === 'task.accepted' && submissionNo) {
+          eventTitle = `${event.title} · 通过第 ${submissionNo} 版`;
+        }
+        eventNodes.push(
+          h(
+            'article',
+            { className: 'hive-event', key: event.id },
+            h(
+              'div',
+              { className: 'hive-eventHead' },
+              h('b', null, eventTitle),
+              h('time', { dateTime: event.ts }, formatFull(event.ts, timeZone)),
+            ),
+            h('p', { className: 'hive-pre' }, event.text),
+          ),
+        );
+      }
+
+      return h(
+        Dialog,
+        { title: `${task.id} · ${STATUS_LABEL[task.status]}`, onClose, wide: true },
+        loadError
+          ? h(
+              'div',
+              { className: 'hive-inlineWarn', role: 'status' },
+              h('span', null, `刷新详情失败：${loadError}`),
+              h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: loadDetail }, '重试'),
+            )
+          : null,
+        successNote
+          ? h('div', { className: 'hive-successNote', role: 'status', 'aria-live': 'polite' }, successNote)
+          : null,
+        h(
+          'div',
+          { className: 'hive-detailTop' },
+          h('h3', { className: 'hive-detailTitle' }, task.title),
+          h(
+            'div',
+            { className: 'hive-detailBadges' },
+            h(
+              'span',
+              { className: 'hive-statusPill', style: { '--hive-status-color': STATUS_COLOR[statusIndex] } },
+              h(StatusIcon, { index: statusIndex }),
+              STATUS_LABEL[task.status],
+            ),
+            h(PriorityBadge, { priority: task.priority }),
+          ),
+        ),
+        h('p', { className: 'hive-detailDesc hive-pre' }, task.description),
+        h(
+          'div',
+          { className: 'hive-metaGrid' },
+          h('div', { className: 'hive-metaRow' }, h('span', { className: 'hive-metaLabel' }, '分类'), h('span', null, task.category)),
+          h('div', { className: 'hive-metaRow' }, h('span', { className: 'hive-metaLabel' }, '认领 Agent'), h('span', null, claimedName)),
+          timeRows.map(([label, value]) =>
+            h(
+              'div',
+              { className: 'hive-metaRow', key: label },
+              h('span', { className: 'hive-metaLabel' }, label),
+              h('time', { className: value ? 'hive-timeValue' : 'hive-timeValue hive-timeEmpty', dateTime: value || undefined }, value ? formatFull(value, timeZone) : '—'),
+            ),
+          ),
+          task.status === 'working'
+            ? h(
+                'div',
+                { className: 'hive-metaRow' },
+                h('span', { className: 'hive-metaLabel' }, '最近心跳'),
+                h('time', { className: 'hive-timeValue', dateTime: task.heartbeatAt || undefined }, task.heartbeatAt ? formatFull(task.heartbeatAt, timeZone) : '—'),
+              )
+            : null,
+        ),
+        lost
+          ? h(
+              'div',
+              { className: 'hive-lostNote', role: 'status' },
+              h('strong', null, '失联'),
+              h('span', null, ' 已超过 5 分钟没有心跳。管理员可核对情况后填写原因释放任务。'),
+            )
+          : null,
+        h(SubagentSessionsSection, {
+          task,
+          snapshot,
+          call,
+          openSession,
+          onSuccess: setSuccessNote,
+        }),
+        task.submission
+          ? h(
+              'section',
+              { className: 'hive-submission' },
+              h(
+                'div',
+                { className: 'hive-submissionHead' },
+                h('b', null, `最近一次提交 · 第 ${task.submission.no} 版`),
+                h('time', null, formatFull(task.submission.ts, timeZone)),
+              ),
+              h('p', { className: 'hive-pre' }, task.submission.text),
+            )
+          : null,
+        actionBox,
+        task.status === 'accepted'
+          ? h('p', { className: 'hive-readonly' }, '任务已验收，只读。')
+          : null,
+        task.claimedBy
+          ? h(
+              'details',
+              { className: 'hive-details' },
+              h('summary', null, '认领时的 Agent 配置'),
+              h(
+                'pre',
+                { className: 'hive-pre hive-snapshotPre' },
+                task.snapshot ? snapshotText(task.snapshot) : '旧版任务未记录能力配置，原提示词见认领事件。',
+              ),
+            )
+          : null,
+        h('h3', { className: 'hive-sectionTitle' }, `完整上下文 · ${detail.totalEvents} 条`),
+        detail.events.length > 0
+          ? h('div', { className: 'hive-timeline' }, eventNodes)
+          : h('p', { className: 'hive-muted' }, '暂无事件。'),
+        detail.events.length < detail.totalEvents
+          ? h(
+              'div',
+              { className: 'hive-moreRow' },
+              h('span', null, `已显示 ${detail.events.length} / ${detail.totalEvents} 条`),
+              h(
+                'button',
+                { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => setEventLimit((value) => value + 50) },
+                '加载更多',
+              ),
+            )
+          : null,
+      );
+    }
+
+    // -------------------------------------------------------------- reset demo
+
+    function ResetDialog({ call, onClose, notify }) {
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const requestIdRef = useRef(null);
+      async function confirm() {
+        if (busy) return;
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const result = await call('demo.reset', {}, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '重置失败，请重试。');
+          return;
+        }
+        notify('演示数据已重置。');
+        onClose();
+      }
+      return h(
+        Dialog,
+        {
+          title: '重置演示数据',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--danger', onClick: confirm, disabled: busy }, busy ? '重置中…' : '确认重置'),
+          ),
+        },
+        h(FormError, { message: error }),
+        h('p', { className: 'hive-resetText' }, '将用 11 项示例任务和 5 位示例 Agent 覆盖当前工作区的全部数据，包括你登记的任务、Agent 配置和验收记录。此操作无法撤销。'),
+      );
+    }
+
+    // ------------------------------------------------------- board components
+
+    function TaskCard({ task, snapshot, agentMap, onOpen }) {
+      const statusIndex = STATUSES.indexOf(task.status);
+      const stageLabels = ['登记', '认领', '完成', '验收'];
+      const stageTimes = [task.createdAt, task.claimedAt, task.submittedAt, task.acceptedAt];
+      const stageTime = stageTimes[statusIndex];
+      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+      const lost = isLost(task, snapshot);
+      const timeZone = snapshot.workspace.timezone;
+      const agentName = task.claimedBy
+        ? `${agent?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`
+        : null;
+      return h(
+        'article',
+        {
+          className: 'hive-card',
+          role: 'button',
+          tabIndex: 0,
+          'aria-label': `任务 ${task.id} ${task.title}，${STATUS_LABEL[task.status]}，优先级 ${PRIORITY_LABEL[task.priority]}`,
+          onClick: () => onOpen(task.id),
+          onKeyDown: (event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onOpen(task.id);
+            }
+          },
+        },
+        h(
+          'div',
+          { className: 'hive-cardTop' },
+          h('span', { className: 'hive-id' }, task.id, h('span', null, task.category)),
+          h(PriorityBadge, { priority: task.priority }),
+        ),
+        h('h3', null, task.title),
+        h(
+          'div',
+          { className: 'hive-cardFoot' },
+          agentName ? h('span', { className: 'hive-who' }, agentName) : h('span', { className: 'hive-claimHint' }, '＋ 认领'),
+          lost ? h('span', { className: 'hive-lostPill' }, '失联') : null,
+          h('span', { className: 'hive-spacer' }),
+          h(
+            'time',
+            { className: 'hive-cardTime', title: formatFull(stageTime, timeZone) },
+            `${stageLabels[statusIndex]} ${formatClock(stageTime, timeZone)}`,
+          ),
+        ),
+      );
+    }
+
+    function BoardView({ tasks, snapshot, agentMap, onOpen }) {
+      return h(
+        'div',
+        { className: 'hive-board', role: 'list', 'aria-label': '任务看板' },
+        STATUSES.map((status, index) => {
+          const items = tasks.filter((task) => task.status === status);
+          return h(
+            'section',
+            { className: 'hive-col', key: status },
+            h(
+              'div',
+              { className: 'hive-colHead' },
+              h(StatusIcon, { index }),
+              h('span', null, STATUS_LABEL[status]),
+              h('span', { className: 'hive-count' }, items.length),
+            ),
+            items.length > 0
+              ? h(
+                  'div',
+                  { className: 'hive-stack' },
+                  items.map((task) => h(TaskCard, { key: task.id, task, snapshot, agentMap, onOpen })),
+                )
+              : h('div', { className: 'hive-colEmpty' }, '暂无任务'),
+          );
+        }),
+      );
+    }
+
+    function ListTable({ tasks, snapshot, agentMap, onOpen }) {
+      const timeZone = snapshot.workspace.timezone;
+      const columns = ['任务', '状态', '认领 Agent', '登记时间', '认领时间', '完成时间', '验收完成时间'];
+      return h(
+        'div',
+        { className: 'hive-tableWrap' },
+        h(
+          'table',
+          { className: 'hive-table' },
+          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: column, scope: 'col' }, column)))),
+          h(
+            'tbody',
+            null,
+            tasks.map((task) => {
+              const index = STATUSES.indexOf(task.status);
+              const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+              const times = [task.createdAt, task.claimedAt, task.submittedAt, task.acceptedAt];
+              return h(
+                'tr',
+                {
+                  key: task.id,
+                  onClick: () => onOpen(task.id),
+                },
+                h(
+                  'td',
+                  { className: 'hive-taskCell' },
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'hive-taskLink',
+                      onClick: (event) => {
+                        event.stopPropagation();
+                        onOpen(task.id);
+                      },
+                    },
+                    h('span', { className: 'hive-mono' }, task.id),
+                    h('span', { className: 'hive-taskTitle' }, task.title),
+                  ),
+                ),
+                h(
+                  'td',
+                  null,
+                  h(
+                    'span',
+                    { className: 'hive-statusText' },
+                    h('span', { className: 'hive-sdot', style: { background: STATUS_COLOR[index] }, 'aria-hidden': 'true' }),
+                    STATUS_LABEL[task.status],
+                  ),
+                ),
+                h(
+                  'td',
+                  null,
+                  task.claimedBy
+                    ? h('span', { className: 'hive-who' }, `${agent?.name || '未知 Agent'}${agent?.deleted ? '（已删除）' : ''}`)
+                    : h('span', { className: 'hive-muted' }, '暂无认领'),
+                ),
+                times.map((value, timeIndex) =>
+                  h(
+                    'td',
+                    { key: timeIndex, className: value ? 'hive-timeCell' : 'hive-timeCell hive-timeEmpty' },
+                    value ? formatFull(value, timeZone) : '—',
+                  ),
+                ),
+              );
+            }),
+          ),
+        ),
+      );
+    }
+
+    function Overview({ snapshot, statusFilter, onStatus, onAgents }) {
+      const stats = snapshot.stats;
+      const entries = [
+        { label: '待认领', value: stats.pending, click: () => onStatus('0') },
+        { label: '执行中', value: stats.working, click: () => onStatus('1') },
+        { label: '待验收', value: stats.review, click: () => onStatus('2') },
+        { label: '蜂群成员', value: stats.activeAgents, click: onAgents },
+      ];
+      return h(
+        'section',
+        { className: 'hive-overview', 'aria-label': '验收进度与概览' },
+        h(Wave),
+        h(
+          'div',
+          { className: 'hive-progressBox' },
+          h('div', { className: 'hive-eyeline' }, '整体验收进度'),
+          h(
+            'div',
+            { className: 'hive-number' },
+            String(stats.acceptedPct),
+            h('span', null, '%'),
+            h('small', null, `${stats.accepted} / ${stats.total} 项已验收`),
+          ),
+          h(
+            'div',
+            {
+              className: 'hive-meter',
+              role: 'progressbar',
+              'aria-valuemin': 0,
+              'aria-valuemax': 100,
+              'aria-valuenow': stats.acceptedPct,
+              'aria-label': '整体验收进度',
+            },
+            h('i', { style: { width: `${stats.acceptedPct}%` } }),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-metrics' },
+          entries.map((entry, index) =>
+            h(
+              'button',
+              {
+                key: entry.label,
+                type: 'button',
+                className: 'hive-metric',
+                'aria-pressed': index < 3 ? String(statusFilter === String(index)) : undefined,
+                onClick: entry.click,
+              },
+              h('span', { className: 'hive-metricLabel' }, entry.label, ' ', h('em', { 'aria-hidden': 'true' }, '↗')),
+              h('b', null, entry.value),
+            ),
+          ),
+        ),
+      );
+    }
+
+﻿    // ------------------------------------------------------------ expert center
+
+    function ExpertCard({ agent, tasks, snapshot, onSummon, onEdit, onView, onClaims, onPin }) {
+      const catalogs = snapshot.catalogs || {};
+      const owned = tasks.filter((task) => task.claimedBy === agent.id);
+      const unaccepted = owned.filter((task) => task.status === 'working' || task.status === 'review').length;
+      const groups = [
+        ['skills', 'Skills'],
+        ['tools', 'Tools'],
+        ['mcps', 'MCPs'],
+      ];
+      return h(
+        'article',
+        { className: agent.pinned ? 'hive-agent is-pinned' : 'hive-agent' },
+        h(
+          'div',
+          { className: 'hive-agentTop' },
+          h(
+            'div',
+            { className: 'hive-agentHead' },
+            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 40 }),
+            h(
+              'div',
+              { className: 'hive-agentHeadText' },
+              h('h2', { className: 'hive-agentName' }, agent.name),
+              h('h3', { className: 'hive-agentRole' }, agent.role),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-agentTopRight' },
+            agent.pinned
+              ? h('span', { className: 'hive-pin', title: '已置顶，召唤列表排在前面' }, '置顶')
+              : null,
+            h('small', { className: 'hive-ver', title: `配置版本 v${agent.version}` }, `v${agent.version}`),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-agentBadges' },
+          h('span', { className: 'hive-catBadge' }, agent.category || '通用'),
+          (agent.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
+          agent.source === 'builtin' ? h('span', { className: 'hive-srcBadge' }, '预置专家') : null,
+        ),
+        h('p', { className: 'hive-agentPrompt' }, agent.description || agent.prompt),
+        h(
+          'div',
+          { className: 'hive-caps' },
+          groups.map(([group, label]) =>
+            h(
+              'span',
+              { key: group, title: capabilitySummary(agent, group, catalogs) || '无' },
+              `${label} ${(agent[group] || []).length}`,
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'hive-agentStats' },
+          h('span', null, `召唤 ${agent.usageCount || 0} 次`),
+          agent.lastUsedAt ? h('span', null, `最近 ${formatFull(agent.lastUsedAt, snapshot.workspace.timezone)}`) : null,
+        ),
+        h(
+          'div',
+          { className: 'hive-agentFoot' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'hive-linkbtn',
+              onClick: () => onClaims(agent.id),
+              'aria-label': `查看 ${agent.name} 的认领清单：已认领 ${owned.length} 项，未验收 ${unaccepted} 项`,
+            },
+            `已认领 ${owned.length} · 未验收 ${unaccepted} →`,
+          ),
+          h(
+            'div',
+            { className: 'hive-agentActions' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'hive-btn hive-btn--primary hive-btn--sm',
+                onClick: () => onSummon(agent.id),
+              },
+              '召唤',
+            ),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => onView(agent.id) }, '查看'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => onEdit(agent.id) }, '编辑'),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'hive-btn hive-btn--ghost hive-btn--sm',
+                onClick: () => onPin(agent),
+                'aria-pressed': String(Boolean(agent.pinned)),
+                title: agent.pinned ? '取消置顶' : '置顶到召唤列表前面',
+              },
+              agent.pinned ? '取消置顶' : '置顶',
+            ),
+          ),
+        ),
+      );
+    }
+
+    function SummonPicker({ snapshot, onPick, onClose }) {
+      const searchRef = useRef(null);
+      const [needle, setNeedle] = useState('');
+      const agents = (snapshot.agents || []).filter((agent) => !agent.deleted);
+      const builtins = snapshot.catalogs?.builtinExperts || [];
+      const ownedNames = new Set(agents.map((agent) => agent.name.toLowerCase()));
+      const term = needle.trim().toLowerCase();
+      const matches = (expert) => {
+        if (!term) return true;
+        const haystack = [expert.name, expert.role || expert.role, expert.description, expert.category, ...(expert.tags || [])]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(term);
+      };
+      const recent = agents
+        .filter((agent) => agent.lastUsedAt)
+        .sort((a, b) => String(b.lastUsedAt).localeCompare(String(a.lastUsedAt)))
+        .slice(0, 4);
+      const pinned = agents.filter((agent) => agent.pinned);
+      const ordered = [...pinned, ...agents.filter((agent) => !pinned.includes(agent) && !recent.includes(agent))];
+      const myResults = ordered.filter(matches);
+      const centerResults = builtins.filter(matches);
+      const row = (expert, isBuiltin) =>
+        h(
+          'button',
+          {
+            key: `${isBuiltin ? 'b' : 'a'}-${expert.id}`,
+            type: 'button',
+            className: 'hive-summonRow',
+            onClick: () => onPick(expert, isBuiltin),
+          },
+          h(Avatar, { emoji: expert.avatarEmoji, color: expert.avatarColor, size: 34, small: true }),
+          h(
+            'span',
+            { className: 'hive-summonRowText' },
+            h('b', null, expert.name, isBuiltin ? h('em', null, ' 专家中心') : null),
+            h('small', null, `${expert.role || ''} · ${expert.description || ''}`),
+          ),
+          h('span', { className: 'hive-summonRowMeta' }, isBuiltin ? '召唤并创建' : (expert.pinned ? '置顶' : `召唤 ${expert.usageCount || 0} 次`)),
+        );
+      return h(
+        Dialog,
+        { title: '召唤专家', subtitle: '搜索名称、职称、标签或简介；我的专家优先，预置专家召唤后保存到我的专家', onClose, wide: true },
+        h(
+          'div',
+          { className: 'hive-summonPicker' },
+          h(
+            'span',
+            { className: 'hive-searchWrap hive-searchWrap--block' },
+            h(SearchIcon),
+            h('input', {
+              ref: searchRef,
+              type: 'search',
+              className: 'hive-input hive-search',
+              placeholder: '搜索专家名称、职称、标签或简介',
+              'aria-label': '搜索专家',
+              value: needle,
+              autoFocus: true,
+              onChange: (event) => setNeedle(event.target.value),
+            }),
+          ),
+          pinned.length > 0 && !term
+            ? h(
+                Fragment,
+                null,
+                h('div', { className: 'hive-summonGroupTitle' }, '置顶专家'),
+                pinned.map((agent) => row(agent, false)),
+              )
+            : null,
+          recent.length > 0 && !term
+            ? h(
+                Fragment,
+                null,
+                h('div', { className: 'hive-summonGroupTitle' }, '最近使用'),
+                recent.map((agent) => row(agent, false)),
+              )
+            : null,
+          myResults.length > 0
+            ? h(
+                Fragment,
+                null,
+                h('div', { className: 'hive-summonGroupTitle' }, term ? `我的专家（${myResults.length}）` : '全部专家'),
+                myResults.filter((agent) => !recent.includes(agent) || Boolean(term)).map((agent) => row(agent, false)),
+              )
+            : null,
+          centerResults.length > 0
+            ? h(
+                Fragment,
+                null,
+                h('div', { className: 'hive-summonGroupTitle' }, `专家中心 · 预置专家${term ? `（${centerResults.length}）` : ''}`),
+                centerResults.map((expert) =>
+                  row(
+                    { ...expert, name: expert.name, description: expert.description || expert.prompt },
+                    true,
+                  ),
+                ),
+              )
+            : null,
+          myResults.length === 0 && centerResults.length === 0
+            ? h(EmptyState, { title: '没有找到匹配的专家', description: '换一个关键词，或先创建一个新专家。' })
+            : null,
+        ),
+      );
+    }
+
+    function ExpertDetailDialog({ agentId, snapshot, call, onClose, onEdit, onSummon, openClaims }) {
+      const agent = (snapshot.agents || []).find((candidate) => candidate.id === agentId);
+      const [detail, setDetail] = useState(null);
+      const [error, setError] = useState('');
+      const [loading, setLoading] = useState(true);
+
+      const load = useCallback(async () => {
+        setLoading(true);
+        try {
+          const response = await fetch(`${AGENT_URL}?id=${encodeURIComponent(agentId)}`, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          const body = await response.json().catch(() => null);
+          if (!response.ok || !body || body.ok !== true) {
+            throw new Error(body?.error || `加载失败（HTTP ${response.status}）。`);
+          }
+          setDetail(body.value);
+          setError('');
+        } catch (caught) {
+          setError(caught instanceof Error ? caught.message : '加载失败。');
+        } finally {
+          setLoading(false);
+        }
+      }, [agentId]);
+
+      useEffect(() => {
+        load();
+      }, [load]);
+
+      if (!agent) {
+        return h(Dialog, { title: '专家不存在', onClose }, h('p', { className: 'hive-resetText' }, '该专家可能已被删除。'));
+      }
+
+      const catalogs = snapshot.catalogs || {};
+      const fieldBlock = (label, value) =>
+        value
+          ? h(
+              'div',
+              { className: 'hive-readField' },
+              h('span', { className: 'hive-readLabel' }, label),
+              h('p', { className: 'hive-readValue' }, value),
+            )
+          : null;
+      const capabilityList = (group, label) => {
+        const chosen = (agent[group] || [])
+          .map((id) => (catalogs[group] || []).find((entry) => entry.id === id))
+          .filter(Boolean);
+        return h(
+          'div',
+          { className: 'hive-readField' },
+          h('span', { className: 'hive-readLabel' }, `${label}（${chosen.length}）`),
+          chosen.length === 0
+            ? h('p', { className: 'hive-readValue' }, '无')
+            : h(
+                'div',
+                { className: 'hive-caps' },
+                chosen.map((entry) =>
+                  h('span', { key: entry.id, title: entry.description }, `${entry.name} v${entry.version}`),
+                ),
+              ),
+        );
+      };
+
+      return h(
+        Dialog,
+        {
+          title: agent.name,
+          subtitle: `${agent.role} · ${agent.category || '通用'} · v${agent.version}${agent.pinned ? ' · 已置顶' : ''}`,
+          onClose,
+          wide: true,
+          footer: h(
+            Fragment,
+            null,
+            h(
+              'button',
+              { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => onSummon(agent.id) },
+              '召唤',
+            ),
+            h('button', { type: 'button', className: 'hive-btn', onClick: () => onEdit(agent.id) }, '编辑'),
+            h(
+              'button',
+              { type: 'button', className: 'hive-btn', onClick: () => { onClose(); openClaims(agent.id); } },
+              '查看认领清单',
+            ),
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose }, '关闭'),
+          ),
+        },
+        h(
+          'div',
+          { className: 'hive-expertDetail' },
+          h(
+            'div',
+            { className: 'hive-expertHead' },
+            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 54 }),
+            h(
+              'div',
+              null,
+              h('div', { className: 'hive-agentBadges' },
+                h('span', { className: 'hive-catBadge' }, agent.category || '通用'),
+                (agent.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
+                agent.source === 'builtin' ? h('span', { className: 'hive-srcBadge' }, '预置专家') : null,
+              ),
+              h('p', { className: 'hive-expertDesc' }, agent.description || '（未填写能力介绍）'),
+            ),
+          ),
+          fieldBlock('人设身份', agent.identity),
+          fieldBlock('擅长领域', agent.domain),
+          fieldBlock('工作方法', agent.methodology),
+          h(
+            'div',
+            { className: 'hive-formGrid' },
+            capabilityList('skills', 'Skills'),
+            capabilityList('tools', 'Tools'),
+          ),
+          capabilityList('mcps', 'MCPs'),
+          fieldBlock('系统提示词', agent.prompt),
+          h(
+            'div',
+            { className: 'hive-expertStats' },
+            h('span', null, `召唤 ${agent.usageCount || 0} 次`),
+            agent.lastUsedAt ? h('span', null, `最近使用：${formatFull(agent.lastUsedAt, snapshot.workspace.timezone)}`) : null,
+            detail ? h('span', null, `已认领 ${detail.stats.claimed} · 未验收 ${detail.stats.working + detail.stats.review}`) : null,
+          ),
+          h(
+            'section',
+            { className: 'hive-readSection' },
+            h('h4', { className: 'hive-readTitle' }, '变更记录'),
+            loading
+              ? h('p', { className: 'hive-readValue' }, '加载中…')
+              : error
+                ? h(ActionError, { message: `无法加载变更记录：${error}` })
+                : detail && detail.events.length > 0
+                  ? h(
+                      'ul',
+                      { className: 'hive-expertEvents' },
+                      detail.events.map((event) =>
+                        h(
+                          'li',
+                          { key: event.id },
+                          h('span', { className: 'hive-expertEventTime' }, formatFull(event.ts, snapshot.workspace.timezone)),
+                          h('b', null, event.title),
+                          h('p', null, event.text),
+                        ),
+                      ),
+                    )
+                  : h('p', { className: 'hive-readValue' }, '暂无变更记录。'),
+          ),
+        ),
+      );
+    }
+
+    function ExpertCenter({ snapshot, tasks, query = '', onSummon, onCreate, onPickBuiltin, onEdit, onView, onPin, onClaims, filter, onFilter, picker }) {
+      const catalogs = snapshot.catalogs || {};
+      const allAgents = (snapshot.agents || []).filter((agent) => !agent.deleted);
+      const needle = query.trim().toLowerCase();
+      const matches = (agent) => {
+        if (!needle) return true;
+        return [agent.name, agent.role, agent.category, agent.description, agent.prompt, ...(agent.tags || [])]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase()
+          .includes(needle);
+      };
+      const agents = allAgents.filter(matches);
+      const categories = catalogs.expertCategories || [];
+      const counts = new Map();
+      for (const agent of agents) {
+        const key = agent.category || '通用';
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      const pinnedCount = agents.filter((agent) => agent.pinned).length;
+      const categoryTabs = ['全部', ...categories.filter((category) => counts.has(category) || category === '通用')];
+
+      return h(
+        Fragment,
+        null,
+        h(
+          'div',
+          { className: 'hive-subTabs', role: 'tablist', 'aria-label': '专家视图' },
+          h(
+            'button',
+            { type: 'button', role: 'tab', 'aria-selected': String(picker === 'mine'), className: picker === 'mine' ? 'hive-subTab is-on' : 'hive-subTab', onClick: () => onPickBuiltin('mine') },
+            '我的专家',
+            h('span', { className: 'hive-count' }, agents.length),
+          ),
+          h(
+            'button',
+            { type: 'button', role: 'tab', 'aria-selected': String(picker === 'center'), className: picker === 'center' ? 'hive-subTab is-on' : 'hive-subTab', onClick: () => onPickBuiltin('center') },
+            '专家中心',
+            h('span', { className: 'hive-count' }, (catalogs.builtinExperts || []).length),
+          ),
+        ),
+        picker === 'center'
+          ? h(
+              'div',
+              { className: 'hive-expertIntro' },
+              h('p', null, '预置专家来自专家中心，点击「召唤并创建」会把它的档案复制成我的专家，之后可继续修改。专家是「人设 + 方法论 + 工具链」的角色配置，不主动获取系统权限，只使用被授予的 Skills 与 MCPs。'),
+            )
+          : null,
+        picker === 'center'
+          ? h(
+              'div',
+              { className: 'hive-builtinGrid' },
+              (catalogs.builtinExperts || []).map((expert) =>
+                h(
+                  'article',
+                  { className: 'hive-builtin', key: expert.id },
+                  h(
+                    'div',
+                    { className: 'hive-builtinTop' },
+                    h(Avatar, { emoji: expert.avatarEmoji, color: expert.avatarColor, size: 44 }),
+                    h(
+                      'div',
+                      { className: 'hive-agentHeadText' },
+                      h('h2', { className: 'hive-agentName' }, expert.name),
+                      h('h3', { className: 'hive-agentRole' }, expert.role),
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'hive-agentBadges' },
+                    h('span', { className: 'hive-catBadge' }, expert.category),
+                    (expert.tags || []).map((tag) => h('span', { key: tag, className: 'hive-tag' }, `#${tag}`)),
+                  ),
+                  h('p', { className: 'hive-builtinDesc' }, expert.description),
+                  h(
+                    'div',
+                    { className: 'hive-builtinFields' },
+                    h('span', null, h('b', null, '人设 '), expert.identity),
+                    h('span', null, h('b', null, '擅长 '), expert.domain),
+                    h('span', null, h('b', null, '方法 '), expert.methodology),
+                  ),
+                  h(
+                    'div',
+                    { className: 'hive-builtinFoot' },
+                    h(
+                      'div',
+                      { className: 'hive-caps' },
+                      h('span', null, `Skills ${(expert.skills || []).length}`),
+                      h('span', null, `Tools ${(expert.tools || []).length}`),
+                      h('span', null, `MCPs ${(expert.mcps || []).length}`),
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'hive-btn hive-btn--primary hive-btn--sm',
+                        onClick: () => onCreate({ initial: expert }),
+                      },
+                      '召唤并创建',
+                    ),
+                  ),
+                ),
+              ),
+            )
+          : agents.length === 0
+            ? h(
+                EmptyState,
+                {
+                  icon: h(HiveMark, { size: 34 }),
+                  title: '还没有专家',
+                  description: '创建第一个专家，配置角色、人设、工作方法与系统提示词；也可以从专家中心召唤预置专家。',
+                },
+                h(
+                  'button',
+                  { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => onCreate({}) },
+                  '创建专家',
+                ),
+                h(
+                  'button',
+                  { type: 'button', className: 'hive-btn', onClick: () => onPickBuiltin('center') },
+                  '浏览专家中心',
+                ),
+              )
+            : h(
+                Fragment,
+                null,
+                h(
+                  'div',
+                  { className: 'hive-expertStats' },
+                  h('span', null, `共 ${allAgents.length} 位专家${needle ? `，匹配 ${agents.length}` : ''}`),
+                  h('span', null, `置顶 ${pinnedCount}`),
+                  h('span', null, `分类 ${categories.filter((category) => counts.has(category)).length} 个`),
+                ),
+                h(
+                  'div',
+                  { className: 'hive-catTabs', role: 'tablist', 'aria-label': '按分类筛选专家' },
+                  categoryTabs.map((category) =>
+                    h(
+                      'button',
+                      {
+                        key: category,
+                        type: 'button',
+                        role: 'tab',
+                        'aria-selected': String(filter === category),
+                        className: filter === category ? 'hive-catTab is-on' : 'hive-catTab',
+                        onClick: () => onFilter(category),
+                      },
+                      category,
+                      category !== '全部' ? h('span', { className: 'hive-count' }, counts.get(category) || 0) : null,
+                    ),
+                  ),
+                ),
+                needle && agents.length === 0
+                  ? h(
+                      EmptyState,
+                      { title: '没有匹配的专家', description: `搜索「${query.trim()}」没有找到符合条件的专家，换个关键词试试。` },
+                    )
+                  : filter !== '全部' && !agents.some((agent) => (agent.category || '通用') === filter)
+                  ? h(
+                      EmptyState,
+                      { title: `该分类下还没有专家`, description: '换个分类，或创建一位属于这个分类的专家。' },
+                      h('button', { type: 'button', className: 'hive-btn', onClick: () => onFilter('全部') }, '查看全部'),
+                    )
+                  : h(
+                      'div',
+                      { className: 'hive-agents' },
+                      agents
+                        .filter((agent) => filter === '全部' || (agent.category || '通用') === filter)
+                        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || (b.usageCount || 0) - (a.usageCount || 0))
+                        .map((agent) =>
+                          h(ExpertCard, {
+                            key: agent.id,
+                            agent,
+                            tasks,
+                            snapshot,
+                            onSummon,
+                            onEdit,
+                            onView,
+                            onClaims,
+                            onPin,
+                          }),
+                        ),
+                    ),
+              ),
+      );
+    }
+
+    function EmptyState({ icon, title, description, children }) {
+      return h(
+        'div',
+        { className: 'hive-emptyState' },
+        icon ? h('div', { className: 'hive-emptyIcon', 'aria-hidden': 'true' }, icon) : null,
+        h('h2', { className: 'hive-emptyTitle' }, title),
+        description ? h('p', { className: 'hive-emptyDesc' }, description) : null,
+        children ? h('div', { className: 'hive-emptyActions' }, children) : null,
+      );
+    }
+
+    // --------------------------------------------------------------- Hive panel
+
+    function HivePanel(props) {
+      const openSession = props && typeof props.openSession === 'function' ? props.openSession : null;
+      const [data, setData] = useState(null);
+      const [loadError, setLoadError] = useState('');
+      const [syncError, setSyncError] = useState('');
+      const [lastSync, setLastSync] = useState(0);
+      const [page, setPage] = useState(0);
+      const [query, setQuery] = useState('');
+      const [agentFilter, setAgentFilter] = useState('');
+      const [statusFilter, setStatusFilter] = useState('');
+      const [listView, setListView] = useState(false);
+      const [expertFilter, setExpertFilter] = useState('全部');
+      const [expertPicker, setExpertPicker] = useState('mine');
+      const [dialog, setDialog] = useState(null);
+      const [toast, setToast] = useState(null);
+      const toastTimer = useRef(null);
+      const dataRef = useRef(null);
+
+      useEffect(() => {
+        dataRef.current = data;
+      }, [data]);
+
+      const refresh = useCallback(async (options = {}) => {
+        try {
+          const response = await fetch(SNAPSHOT_URL, {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            headers: { accept: 'application/json' },
+          });
+          let body = null;
+          try {
+            body = await response.json();
+          } catch {
+            body = null;
+          }
+          if (!response.ok || !body || body.ok !== true) {
+            const unauthorized = response.status === 401 || response.status === 403 || response.status === 503;
+            throw new Error(
+              body?.error || (unauthorized ? '会话未授权，请刷新页面或重新登录后重试。' : `同步失败（HTTP ${response.status}）。`),
+            );
+          }
+          setData((previous) => {
+            if (previous && body.value.revision < previous.revision) return previous;
+            return body.value;
+          });
+          setLastSync(Date.now());
+          setSyncError('');
+          setLoadError('');
+          return body.value;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '无法连接蜂群工作区。';
+          if (dataRef.current) setSyncError(message);
+          else if (!options.silent) setLoadError(message);
+          return null;
+        }
+      }, []);
+
+      const call = useCallback(
+        async (type, payload, requestId) => {
+          let response;
+          let body = null;
+          try {
+            response = await fetch(ACTION_URL, {
+              method: 'POST',
+              credentials: 'same-origin',
+              cache: 'no-store',
+              headers: {
+                accept: 'application/json',
+                'content-type': 'application/json',
+                'x-dsh-hive-request': '1',
+              },
+              body: JSON.stringify({ type, payload, requestId: requestId || uid() }),
+            });
+            try {
+              body = await response.json();
+            } catch {
+              body = null;
+            }
+          } catch {
+            return { ok: false, code: 'NETWORK', error: '无法连接蜂群工作区，请检查 DSH 是否仍在运行。' };
+          }
+          if (response.ok && body && body.ok === true) {
+            await refresh({ silent: true });
+            return { ok: true, value: body.value };
+          }
+          const unauthorized = response.status === 401 || response.status === 403 || response.status === 503;
+          const failure = {
+            ok: false,
+            code: body?.code || 'HTTP',
+            error: body?.error || (unauthorized ? '会话未授权，请刷新页面后重试。' : `操作失败（HTTP ${response.status}）。`),
+            fields: body?.fields,
+            taskIds: body?.taskIds,
+          };
+          if (failure.code === 'CONFLICT' || failure.code === 'AGENT_BUSY') {
+            await refresh({ silent: true });
+          }
+          return failure;
+        },
+        [refresh],
+      );
+
+      const notify = useCallback((message) => {
+        setToast(message);
+        if (toastTimer.current) clearTimeout(toastTimer.current);
+        toastTimer.current = setTimeout(() => setToast(null), 3600);
+      }, []);
+
+      useEffect(() => () => {
+        if (toastTimer.current) clearTimeout(toastTimer.current);
+      }, []);
+
+      useEffect(() => {
+        let stopped = false;
+        let timer = null;
+        async function poll(first) {
+          if (stopped) return;
+          await refresh({ silent: !first });
+          if (stopped) return;
+          timer = setTimeout(() => poll(false), 3000);
+        }
+        poll(true);
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') refresh({ silent: true });
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+          stopped = true;
+          if (timer) clearTimeout(timer);
+          document.removeEventListener('visibilitychange', onVisible);
+        };
+      }, [refresh]);
+
+      const tasks = data?.tasks || [];
+      const agents = data?.agents || [];
+      const activeAgents = agents.filter((agent) => !agent.deleted);
+      const agentMap = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents]);
+      const catalogs = data?.catalogs;
+
+      const filtered = useMemo(() => {
+        const needle = query.trim().toLowerCase();
+        return tasks.filter((task) => {
+          if (page === 2 && task.status === 'pending') return false;
+          if (agentFilter && task.claimedBy !== agentFilter) return false;
+          if (statusFilter !== '' && task.status !== STATUSES[Number(statusFilter)]) return false;
+          if (needle && !`${task.title} ${task.id}`.toLowerCase().includes(needle)) return false;
+          return true;
+        });
+      }, [tasks, page, query, agentFilter, statusFilter]);
+
+      const openSummon = useCallback(() => setDialog({ kind: 'summon' }), []);
+
+      const summonExpert = useCallback(
+        async (agentId) => {
+          const result = await call('agent.summon', { id: agentId });
+          if (!result.ok) {
+            notify(result.error || '召唤失败，请重试。');
+            return;
+          }
+          notify(`已召唤「${result.value.agent.name}」`);
+          setDialog({
+            kind: 'task-create',
+            defaults: result.value.taskDefaults,
+            forAgent: result.value.agent.name,
+            afterSummon: result.value.agent.id,
+          });
+        },
+        [call, notify],
+      );
+
+      const createExpertFromBuiltin = useCallback(
+        async (expert) => {
+          const payload = {
+            name: expert.name,
+            role: expert.role,
+            category: expert.category,
+            description: expert.description,
+            identity: expert.identity,
+            domain: expert.domain,
+            methodology: expert.methodology,
+            prompt: expert.prompt,
+            tags: [...(expert.tags || [])],
+            avatarEmoji: expert.avatarEmoji,
+            avatarColor: expert.avatarColor,
+            skills: [...(expert.skills || [])],
+            tools: [...(expert.tools || [])],
+            mcps: [...(expert.mcps || [])],
+            templateId: expert.id,
+            source: 'builtin',
+          };
+          const result = await call('agent.create', payload);
+          if (!result.ok) {
+            notify(result.error || '创建失败，请重试。');
+            return;
+          }
+          notify(`已从专家中心召唤「${result.value.agent.name}」，保存为你的专家。`);
+          setExpertPicker('mine');
+        },
+        [call, notify],
+      );
+
+      const pinAgent = useCallback(
+        async (agent) => {
+          const result = await call('agent.pin', {
+            id: agent.id,
+            expectedVersion: agent.version,
+            pinned: !agent.pinned,
+          });
+          if (!result.ok) {
+            notify(result.error || '置顶失败，请重试。');
+            return;
+          }
+          notify(result.value.agent.pinned ? `已置顶「${agent.name}」` : `已取消置顶「${agent.name}」`);
+        },
+        [call, notify],
+      );
+
+      const goPage = useCallback((next, agentId = '') => {
+        setPage(next);
+        setAgentFilter(agentId ? String(agentId) : '');
+        setStatusFilter('');
+        setQuery('');
+      }, []);
+
+      const clearFilters = () => {
+        setQuery('');
+        setAgentFilter('');
+        setStatusFilter('');
+      };
+
+      if (!data) {
+        return h(
+          'div',
+          { className: 'hive-root' },
+          h(
+            'div',
+            { className: 'hive-boot' },
+            h(HiveMark, { size: 46 }),
+            h('h1', { className: 'hive-bootTitle' }, 'Hive 蜂群协作台'),
+            loadError
+              ? h(
+                  Fragment,
+                  null,
+                  h('p', { className: 'hive-bootError', role: 'alert' }, `无法加载蜂群工作区：${loadError}`),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'hive-btn hive-btn--primary',
+                      onClick: () => {
+                        setLoadError('');
+                        refresh({ silent: false });
+                      },
+                    },
+                    '重试',
+                  ),
+                )
+              : h('p', { className: 'hive-bootText' }, h('span', { className: 'hive-spinner', 'aria-hidden': 'true' }), '正在加载蜂群工作区…'),
+          ),
+        );
+      }
+
+      const stats = data.stats;
+      const lastSyncText = lastSync ? nowClock(lastSync) : '—';
+      const timeZone = data.workspace.timezone;
+
+      const openTask = (id) => setDialog({ kind: 'task-detail', taskId: id });
+
+      const toolsRow = page === 1
+        ? h(
+            'div',
+            { className: 'hive-tools' },
+            h(
+              'span',
+              { className: 'hive-searchWrap' },
+              h(SearchIcon),
+              h('input', {
+                type: 'search',
+                className: 'hive-input hive-search',
+                placeholder: '搜索专家名称、职称、标签或简介',
+                'aria-label': '搜索专家名称、职称、标签或简介',
+                value: query,
+                onChange: (event) => setQuery(event.target.value),
+              }),
+            ),
+            h(
+              'button',
+              { type: 'button', className: 'hive-btn hive-btn--sm', onClick: openSummon },
+              '召唤专家',
+            ),
+          )
+        : h(
+        'div',
+        { className: 'hive-tools' },
+        page === 0
+          ? h(
+              'div',
+              { className: 'hive-viewToggle', role: 'group', 'aria-label': '切换视图' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: listView ? 'hive-btn hive-btn--sm' : 'hive-btn hive-btn--sm is-on',
+                  'aria-pressed': String(!listView),
+                  onClick: () => setListView(false),
+                },
+                h(BoardIcon),
+                '看板',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: listView ? 'hive-btn hive-btn--sm is-on' : 'hive-btn hive-btn--sm',
+                  'aria-pressed': String(listView),
+                  onClick: () => setListView(true),
+                },
+                h(ListIcon),
+                '列表',
+              ),
+            )
+          : null,
+        h(
+          'span',
+          { className: 'hive-searchWrap' },
+          h(SearchIcon),
+          h('input', {
+            type: 'search',
+            className: 'hive-input hive-search',
+            placeholder: '搜索任务名称或编号',
+            'aria-label': '搜索任务名称或编号',
+            value: query,
+            onChange: (event) => setQuery(event.target.value),
+          }),
+        ),
+        h(
+          'select',
+          {
+            className: 'hive-select',
+            'aria-label': '按认领 Agent 筛选',
+            value: agentFilter,
+            onChange: (event) => setAgentFilter(event.target.value),
+          },
+          h('option', { value: '' }, '全部 Agent'),
+          agents.map((agent) =>
+            h('option', { key: agent.id, value: agent.id }, `${agent.name}${agent.deleted ? '（已删除）' : ''}`),
+          ),
+        ),
+        h(
+          'select',
+          {
+            className: 'hive-select',
+            'aria-label': '按状态筛选',
+            value: statusFilter,
+            onChange: (event) => setStatusFilter(event.target.value),
+          },
+          h('option', { value: '' }, '全部状态'),
+          STATUSES.map((status, index) =>
+            page === 2 && index === 0 ? null : h('option', { key: status, value: String(index) }, STATUS_LABEL[status]),
+          ),
+        ),
+      );
+
+      let boardArea = null;
+      if (page === 0) {
+        if (stats.total === 0) {
+          boardArea = h(
+            EmptyState,
+            {
+              icon: h(HiveMark, { size: 34 }),
+              title: '还没有任务',
+              description: '登记第一项任务，让它进入共享池等待 Agent 认领。',
+            },
+            h(
+              'button',
+              { type: 'button', className: 'hive-btn hive-btn--primary', onClick: () => setDialog({ kind: 'task-create' }) },
+              '登记第一项任务',
+            ),
+          );
+        } else if (filtered.length === 0) {
+          boardArea = h(
+            EmptyState,
+            { title: '暂无匹配任务', description: '没有找到符合当前搜索或筛选条件的任务。' },
+            h('button', { type: 'button', className: 'hive-btn', onClick: clearFilters }, '清除筛选'),
+          );
+        } else if (listView) {
+          boardArea = h(ListTable, { tasks: filtered, snapshot: data, agentMap, onOpen: openTask });
+        } else {
+          boardArea = h(BoardView, { tasks: filtered, snapshot: data, agentMap, onOpen: openTask });
+        }
+      } else if (page === 1) {
+        boardArea = h(ExpertCenter, {
+          snapshot: data,
+          tasks,
+          query,
+          onSummon: openSummon,
+          onCreate: (options) => setDialog({ kind: 'agent-edit', ...options }),
+          onPickBuiltin: (next) => {
+            setExpertPicker(next);
+            setExpertFilter('全部');
+          },
+          onEdit: (agentId) => setDialog({ kind: 'agent-edit', agentId }),
+          onView: (agentId) => setDialog({ kind: 'agent-view', agentId }),
+          onPin: pinAgent,
+          onClaims: (agentId) => goPage(2, agentId),
+          filter: expertFilter,
+          onFilter: (value) => setExpertFilter(value),
+          picker: expertPicker,
+        });
+      } else if (filtered.length === 0) {
+        const hasAnyClaims = tasks.some((task) => task.status !== 'pending');
+        boardArea = h(
+          EmptyState,
+          {
+            title: hasAnyClaims ? '暂无匹配任务' : '还没有认领记录',
+            description: hasAnyClaims ? '没有找到符合当前搜索或筛选条件的任务。' : 'Agent 认领任务后，会出现在这里。',
+          },
+          hasAnyClaims ? h('button', { type: 'button', className: 'hive-btn', onClick: clearFilters }, '清除筛选') : null,
+        );
+      } else {
+        boardArea = h(ListTable, { tasks: filtered, snapshot: data, agentMap, onOpen: openTask });
+      }
+
+      let pageHeading = PAGE_TITLES[page];
+      if (page === 2 && agentFilter) {
+        const filteredAgent = agents.find((agent) => agent.id === agentFilter);
+        if (filteredAgent) pageHeading = `${filteredAgent.name} 的认领清单`;
+      }
+      let pageAction = null;
+      if (page === 0) {
+        pageAction = h(
+          'button',
+          { type: 'button', className: 'hive-btn hive-btn--primary hive-pageAction', onClick: () => setDialog({ kind: 'task-create' }) },
+          h(PlusIcon),
+          '登记任务',
+        );
+      } else if (page === 1) {
+        pageAction = h(
+          Fragment,
+          null,
+          h(
+            'button',
+            { type: 'button', className: 'hive-btn hive-btn--sm', onClick: openSummon },
+            '召唤专家',
+          ),
+          h(
+            'button',
+            { type: 'button', className: 'hive-btn hive-btn--primary hive-pageAction', onClick: () => setDialog({ kind: 'agent-edit' }) },
+            h(PlusIcon),
+            '创建专家',
+          ),
+        );
+      }
+
+      let dialogNode = null;
+      if (dialog?.kind === 'task-create') {
+        dialogNode = h(TaskCreateDialog, {
+          snapshot: data,
+          call,
+          notify,
+          defaults: dialog.defaults,
+          forAgent: dialog.forAgent,
+          onClose: () => setDialog(null),
+          onCreated: () => {
+            if (!forAgent) {
+              clearFilters();
+              setDialog(null);
+              return;
+            }
+            // Keep the expert page in view; the new task is already claimed by the summoned expert.
+            setDialog(null);
+          },
+        });
+      } else if (dialog?.kind === 'agent-edit') {
+        dialogNode = h(ExpertEditDialog, {
+          snapshot: data,
+          agentId: dialog.agentId,
+          initial: dialog.initial,
+          call,
+          notify,
+          onClose: () => setDialog(null),
+          openClaims: (agentId) => goPage(2, agentId),
+        });
+      } else if (dialog?.kind === 'agent-view') {
+        dialogNode = h(ExpertDetailDialog, {
+          agentId: dialog.agentId,
+          snapshot: data,
+          call,
+          onClose: () => setDialog(null),
+          onEdit: (agentId) => setDialog({ kind: 'agent-edit', agentId }),
+          onSummon: (agentId) => {
+            setDialog(null);
+            summonExpert(agentId);
+          },
+          openClaims: (agentId) => goPage(2, agentId),
+        });
+      } else if (dialog?.kind === 'summon') {
+        dialogNode = h(SummonPicker, {
+          snapshot: data,
+          onPick: (expert, isBuiltin) => {
+            setDialog(null);
+            if (isBuiltin) createExpertFromBuiltin(expert);
+            else summonExpert(expert.id);
+          },
+          onClose: () => setDialog(null),
+        });
+      } else if (dialog?.kind === 'task-detail') {
+        dialogNode = h(TaskDetailDialog, {
+          taskId: dialog.taskId,
+          snapshot: data,
+          call,
+          notify,
+          openSession,
+          onClose: () => setDialog(null),
+        });
+      } else if (dialog?.kind === 'reset') {
+        dialogNode = h(ResetDialog, { call, notify, onClose: () => setDialog(null) });
+      }
+
+      const syncBanner = syncError
+        ? h(
+            'div',
+            { className: 'hive-syncWarn', role: 'status' },
+            h('span', null, `同步中断 · 当前显示 ${lastSync ? `${lastSyncText} 的` : '上次'}数据（${syncError}）`),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => refresh({ silent: true }) }, '重试'),
+          )
+        : null;
+
+      return h(
+        'div',
+        { className: 'hive-root' },
+        h(
+          'div',
+          { className: 'hive-shell' },
+          h(
+            'header',
+            { className: 'hive-topbar' },
+            h(
+              'div',
+              { className: 'hive-brand' },
+              h(HiveMark, { size: 26 }),
+              h('span', { className: 'hive-brandName' }, 'Hive'),
+              h('span', { className: 'hive-brandSub' }, '蜂群协作台'),
+            ),
+            h(
+              'nav',
+              { className: 'hive-nav', 'aria-label': '蜂群协作台导航' },
+              PAGE_TITLES.map((label, index) =>
+                h(
+                  'button',
+                  {
+                    key: label,
+                    type: 'button',
+                    'aria-current': page === index ? 'page' : undefined,
+                    className: page === index ? 'is-on' : '',
+                    onClick: () => goPage(index),
+                  },
+                  label,
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'hive-navRight' },
+              h('span', { className: 'hive-chip', title: `工作区时区：${timeZone}` }, h('span', { className: 'hive-chipDot', 'aria-hidden': 'true' }), data.workspace.name),
+              h(
+                'span',
+                {
+                  className: `hive-sync${syncError ? ' is-error' : ''}`,
+                  role: 'status',
+                  title: syncError || `上次同步：${lastSyncText}`,
+                },
+                h('span', { className: 'hive-syncDot', 'aria-hidden': 'true' }),
+                h('span', { className: 'hive-syncLabel' }, syncError ? '同步中断' : '已同步'),
+                h('span', { className: 'hive-syncTime' }, lastSyncText),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'hive-btn hive-btn--ghost hive-btn--sm',
+                  onClick: () => setDialog({ kind: 'reset' }),
+                },
+                '重置演示',
+              ),
+            ),
+          ),
+          syncBanner,
+          h(
+            'main',
+            { className: 'hive-content' },
+            h('div', { className: 'hive-pageHead' }, h('h1', null, pageHeading), pageAction),
+            page === 1
+              ? h(
+                  'p',
+                  { className: 'hive-sub' },
+                  `共 ${activeAgents.length} 位专家`,
+                  h('span', { className: 'hive-subSep' }, '/'),
+                  '人设 + 方法论 + 工具链，像 WorkBuddy 专家一样管理',
+                )
+              : null,
+            page === 0
+              ? h(Overview, {
+                  snapshot: data,
+                  statusFilter,
+                  onStatus: (value) => setStatusFilter((current) => (current === value ? '' : value)),
+                  onAgents: () => goPage(1),
+                })
+              : null,
+            toolsRow,
+            boardArea,
+          ),
+        ),
+        dialogNode,
+        toast ? h('div', { className: 'hive-toast', role: 'status', 'aria-live': 'polite' }, toast) : null,
+      );
+    }
+
+    // ------------------------------------------------------------------ styles
+
+    const CSS = `
+    .hive-root {
+      --hive-bg: var(--dsw-alias-bg-base, #ffffff);
+      --hive-surface: var(--dsw-alias-bg-layer-1, #ffffff);
+      --hive-surface-2: var(--dsw-alias-bg-layer-2, #f4f6f4);
+      --hive-line: var(--dsw-alias-border-l1, #dfe5e1);
+      --hive-line-strong: var(--dsw-alias-border-l2, #cbd7d0);
+      --hive-text: var(--dsw-alias-label-primary, #192b27);
+      --hive-muted: var(--dsw-alias-label-secondary, #63736d);
+      --hive-danger: var(--dsw-alias-state-error-primary, #b84d42);
+      --hive-success: var(--dsw-alias-state-success-primary, #238763);
+      --hive-warn: var(--dsw-alias-state-warn-primary, #9a6725);
+      --hive-ink: #1b614b;
+      --hive-ink-strong: #114a3a;
+      --hive-ink-lit: #1b614b;
+      --hive-ink-soft: #eaf3ee;
+      --hive-amber: #e3a24d;
+      --hive-track: #dce2df;
+      --hive-focus: var(--dsw-alias-label-primary, #192b27);
+      height: 100%;
+      min-height: 0;
+      overflow: auto;
+      background: var(--hive-bg);
+      color: var(--hive-text);
+      font-family: var(--dsw-font-family, "Segoe UI", "Microsoft YaHei", sans-serif);
+      font-size: 14px;
+      line-height: 1.5;
+      text-align: left;
+      -webkit-font-smoothing: antialiased;
+    }
+    @media (prefers-color-scheme: dark) {
+      .hive-root { --hive-ink-lit: #7dcfb0; --hive-ink-soft: #173a31; --hive-track: #3a4844; }
+    }
+    .hive-root *, .hive-root *::before, .hive-root *::after { box-sizing: border-box; }
+    .hive-root h1, .hive-root h2, .hive-root h3, .hive-root p { margin: 0; }
+    .hive-root button { font: inherit; color: inherit; }
+    .hive-root button:disabled { cursor: not-allowed; opacity: .55; }
+    .hive-root :where(button, input, select, textarea, summary, [tabindex]):focus-visible {
+      outline: 2px solid var(--hive-focus);
+      outline-offset: 2px;
+    }
+    .hive-shell { min-height: 100%; display: flex; flex-direction: column; }
+    .hive-spacer { flex: 1 1 auto; min-width: 4px; }
+    .hive-muted { color: var(--hive-muted); }
+    .hive-mono { font-family: Consolas, "SFMono-Regular", monospace; font-size: 12px; letter-spacing: -.1px; }
+
+    /* top bar */
+    .hive-topbar {
+      position: sticky; top: 0; z-index: 20; flex: none;
+      display: flex; align-items: center; gap: 26px;
+      min-height: 62px; padding: 0 32px;
+      background: var(--hive-bg); border-bottom: 1px solid var(--hive-line);
+    }
+    .hive-brand { display: flex; align-items: center; gap: 8px; flex: none; color: var(--hive-text); }
+    .hive-brand .hive-mark { color: var(--hive-ink-lit); }
+    .hive-brandName { font-size: 24px; font-weight: 700; letter-spacing: -1.1px; line-height: 1; }
+    .hive-brandSub { margin-left: 4px; font-size: 12px; color: var(--hive-muted); white-space: nowrap; }
+    .hive-nav { display: flex; align-self: stretch; align-items: stretch; gap: 24px; min-width: 0; }
+    .hive-nav button {
+      border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
+      padding: 0 2px; color: var(--hive-muted); font-size: 14px; cursor: pointer; white-space: nowrap;
+    }
+    .hive-nav button:hover { color: var(--hive-text); }
+    .hive-nav button.is-on { color: var(--hive-ink-lit); border-bottom-color: var(--hive-ink); font-weight: 650; }
+    .hive-navRight { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hive-chip {
+      display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
+      border: 1px solid var(--hive-line); border-radius: 999px; background: var(--hive-surface);
+      color: var(--hive-muted); font-size: 12px; white-space: nowrap;
+    }
+    .hive-chipDot { width: 6px; height: 6px; border-radius: 50%; background: var(--hive-ink-lit); flex: none; }
+    .hive-sync { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--hive-muted); white-space: nowrap; }
+    .hive-syncDot { width: 6px; height: 6px; border-radius: 50%; background: var(--hive-success); flex: none; }
+    .hive-sync.is-error .hive-syncDot { background: var(--hive-danger); }
+    .hive-sync.is-error { color: var(--hive-danger); }
+    .hive-syncTime { font-variant-numeric: tabular-nums; opacity: .82; }
+    .hive-syncWarn {
+      flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 32px; border-bottom: 1px solid var(--hive-line);
+      background: color-mix(in srgb, var(--hive-warn) 10%, var(--hive-bg));
+      font-size: 12px; color: var(--hive-text);
+    }
+
+    /* shared controls */
+    .hive-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 36px; padding: 0 14px; border: 1px solid var(--hive-line-strong);
+      border-radius: 8px; background: var(--hive-surface); color: var(--hive-text);
+      font-size: 13px; line-height: 1; white-space: nowrap; cursor: pointer;
+      transition: background .12s ease, border-color .12s ease, color .12s ease;
+    }
+    .hive-btn:hover:not(:disabled) { border-color: var(--hive-ink); color: var(--hive-ink-lit); background: color-mix(in srgb, var(--hive-ink) 6%, var(--hive-surface)); }
+    .hive-btn--primary { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 600; padding: 0 17px; }
+    .hive-btn--primary:hover:not(:disabled) { background: var(--hive-ink-strong); border-color: var(--hive-ink-strong); color: #fff; }
+    .hive-btn--ghost { border-color: transparent; background: transparent; color: var(--hive-muted); }
+    .hive-btn--ghost:hover:not(:disabled) { background: color-mix(in srgb, var(--hive-text) 6%, transparent); border-color: transparent; color: var(--hive-text); }
+    .hive-btn--sm { height: 30px; padding: 0 11px; border-radius: 6px; font-size: 12px; }
+    .hive-btn--danger { background: var(--hive-danger); border-color: var(--hive-danger); color: #fff; font-weight: 600; }
+    .hive-btn--danger:hover:not(:disabled) { background: color-mix(in srgb, var(--hive-danger) 84%, #000); border-color: transparent; color: #fff; }
+    .hive-btn--dangerText { border-color: transparent; color: var(--hive-danger); background: transparent; }
+    .hive-btn--dangerText:hover:not(:disabled) { background: color-mix(in srgb, var(--hive-danger) 9%, transparent); border-color: transparent; color: var(--hive-danger); }
+    .hive-linkbtn { border: 0; background: transparent; padding: 3px 0; color: var(--hive-ink-lit); font-size: 12px; font-weight: 600; cursor: pointer; text-align: left; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--hive-ink-lit) 45%, transparent); text-underline-offset: 3px; }
+    .hive-linkbtn:hover { color: var(--hive-ink-strong); text-decoration-color: currentColor; }
+    .hive-input, .hive-select, .hive-textarea {
+      font: inherit; font-size: 13px; color: var(--hive-text); background: var(--hive-surface);
+      border: 1px solid var(--hive-line-strong); border-radius: 8px; padding: 7px 11px;
+      min-height: 36px; transition: border-color .12s ease;
+    }
+    .hive-input::placeholder, .hive-textarea::placeholder { color: color-mix(in srgb, var(--hive-muted) 82%, transparent); }
+    .hive-input:hover, .hive-select:hover, .hive-textarea:hover { border-color: color-mix(in srgb, var(--hive-ink) 45%, var(--hive-line-strong)); }
+    .hive-input:focus, .hive-select:focus, .hive-textarea:focus { border-color: var(--hive-focus); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hive-focus) 20%, transparent); }
+    .hive-input[aria-invalid="true"], .hive-textarea[aria-invalid="true"] { border-color: var(--hive-danger); }
+    .hive-select { min-width: 112px; height: 36px; padding: 0 8px 0 10px; }
+    .hive-selectBlock { width: 100%; }
+    .hive-textarea { display: block; width: 100%; resize: vertical; line-height: 1.65; min-height: 86px; }
+    .hive-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .hive-field--narrow { max-width: 220px; }
+    .hive-fieldLabel { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 650; color: var(--hive-text); }
+    .hive-fieldOptional { font-size: 11px; font-weight: 400; color: var(--hive-muted); }
+    .hive-fieldError { font-size: 12px; line-height: 1.45; color: var(--hive-danger); }
+    .hive-formError, .hive-actionError {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 12px; margin-bottom: 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
+      color: var(--hive-danger); background: color-mix(in srgb, var(--hive-danger) 8%, var(--hive-surface));
+      border: 1px solid color-mix(in srgb, var(--hive-danger) 28%, var(--hive-line));
+    }
+    .hive-actionError { margin: 10px 0 0; }
+    .hive-successNote {
+      position: sticky; top: 0; z-index: 4; margin-bottom: 12px; padding: 9px 12px;
+      border: 1px solid color-mix(in srgb, var(--hive-success) 34%, var(--hive-line));
+      border-radius: 8px; background: color-mix(in srgb, var(--hive-success) 13%, var(--hive-surface));
+      color: var(--hive-success); font-size: 12.5px; line-height: 1.5;
+    }
+    .hive-errorAction { flex: none; }
+    .hive-form { display: flex; flex-direction: column; gap: 15px; }
+    .hive-formGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    .hive-formNote { font-size: 12px; line-height: 1.6; color: var(--hive-muted); }
+    .hive-footHint { font-size: 12px; color: var(--hive-muted); }
+    .hive-spinner { display: inline-block; width: 16px; height: 16px; border: 2px solid var(--hive-line-strong); border-top-color: var(--hive-ink); border-radius: 50%; animation: hiveSpin .8s linear infinite; vertical-align: -3px; margin-right: 8px; }
+    @keyframes hiveSpin { to { transform: rotate(360deg); } }
+
+    /* page layout */
+    .hive-content { flex: 1; width: 100%; max-width: 1640px; margin: 0 auto; padding: 25px 34px 56px; }
+    .hive-pageHead { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+    .hive-pageHead h1 { font-size: 26px; font-weight: 650; letter-spacing: -.55px; line-height: 1.25; }
+    .hive-pageAction { margin-left: auto; }
+    .hive-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 22px !important; color: var(--hive-muted); font-size: 13px; }
+    .hive-subSep { color: var(--hive-line-strong); }
+
+    /* overview */
+    .hive-overview {
+      position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: 4%;
+      min-height: 150px; padding: 23px 32px; margin-bottom: 22px; border-radius: 15px;
+      background: linear-gradient(112deg, #102d28, #153f36 64%, #1b5444); color: #fff;
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.06);
+    }
+    .hive-wave { position: absolute; right: 0; top: 0; z-index: -1; height: 100%; width: 39%; pointer-events: none; opacity: .9; }
+    .hive-progressBox { flex: none; width: 23%; min-width: 200px; }
+    .hive-eyeline { font-size: 13px; letter-spacing: .45px; color: #d5e3dc; }
+    .hive-number { display: flex; align-items: baseline; flex-wrap: wrap; font-size: 42px; font-weight: 500; line-height: 1.35; letter-spacing: -1.4px; font-variant-numeric: tabular-nums; }
+    .hive-number span { margin-left: 3px; font-size: 24px; }
+    .hive-number small { margin-left: 15px; font-size: 12px; font-weight: 400; letter-spacing: .1px; color: #b8cec6; }
+    .hive-meter { height: 5px; margin-top: 8px; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,.16); }
+    .hive-meter i { display: block; height: 100%; border-radius: inherit; background: #b7e9a1; transition: width .25s ease; }
+    .hive-metrics { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: clamp(18px, 4vw, 72px); padding-left: 4%; border-left: 1px solid rgba(255,255,255,.16); }
+    .hive-metric { display: block; flex: none; padding: 4px 2px; border: 0; border-radius: 6px; background: transparent; color: #fff; text-align: left; cursor: pointer; }
+    .hive-metric:hover, .hive-metric:hover b { color: #dcefd0; }
+    .hive-metric[aria-pressed="true"] .hive-metricLabel { color: #d2f3b8; }
+    .hive-metricLabel { display: block; font-size: 13px; letter-spacing: .2px; color: #d5e3dc; white-space: nowrap; }
+    .hive-metricLabel em { margin-left: 2px; font-size: 12px; font-style: normal; opacity: .85; }
+    .hive-metric b { display: block; margin-top: 4px; font-size: 32px; font-weight: 500; color: #fff; font-variant-numeric: tabular-nums; line-height: 1.15; }
+
+    /* toolbar */
+    .hive-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 16px; }
+    .hive-viewToggle { display: inline-flex; align-items: center; gap: 3px; }
+    .hive-viewToggle .hive-btn { height: 32px; border-color: transparent; background: transparent; color: var(--hive-muted); font-size: 12.5px; }
+    .hive-viewToggle .hive-btn.is-on { background: var(--hive-surface); color: var(--hive-ink-lit); border-color: var(--hive-line); font-weight: 650; box-shadow: 0 1px 3px rgba(28, 54, 44, .07); }
+    .hive-searchWrap { position: relative; display: inline-flex; align-items: center; min-width: 0; margin-left: auto; }
+    .hive-searchWrap > svg { position: absolute; left: 11px; z-index: 1; color: var(--hive-muted); pointer-events: none; }
+    .hive-searchWrap .hive-search { width: 232px; height: 36px; padding: 0 11px 0 32px; }
+    .hive-tools .hive-select { min-width: 112px; }
+
+    /* board */
+    .hive-board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 17px; align-items: start; }
+    .hive-col { min-width: 0; }
+    .hive-colHead { display: flex; align-items: center; gap: 8px; padding: 8px 2px 12px; border-bottom: 1px solid var(--hive-line); font-size: 14px; font-weight: 650; }
+    .hive-count { margin-left: 1px; padding: 0 7px; border-radius: 6px; background: color-mix(in srgb, var(--hive-text) 8%, transparent); color: var(--hive-muted); font-size: 12px; font-weight: 600; line-height: 1.65; }
+    .hive-stack { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; }
+    .hive-colEmpty { margin-top: 12px; padding: 20px 12px; border: 1px dashed var(--hive-line); border-radius: 10px; color: var(--hive-muted); font-size: 12.5px; text-align: center; }
+    .hive-card {
+      display: block; padding: 14px 16px 13px; border: 1px solid var(--hive-line); border-radius: 11px;
+      background: var(--hive-surface); cursor: pointer; position: relative;
+      transition: transform .14s ease, border-color .14s ease, box-shadow .14s ease;
+    }
+    .hive-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--hive-ink) 35%, var(--hive-line)); box-shadow: 0 5px 14px rgba(25, 55, 43, .08); }
+    .hive-cardTop { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .hive-id { font-family: Consolas, "SFMono-Regular", monospace; font-size: 12px; color: var(--hive-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hive-id span { margin-left: 7px; padding-left: 8px; border-left: 1px solid var(--hive-line); font-family: var(--dsw-font-family, "Segoe UI", "Microsoft YaHei", sans-serif); font-size: 11.5px; }
+    .hive-priority { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--hive-muted); font-size: 11.5px; white-space: nowrap; }
+    .hive-card h3 { margin: 9px 0 15px; font-size: 15px; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+    .hive-cardFoot { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-height: 28px; padding-top: 10px; border-top: 1px solid var(--hive-line); font-size: 12px; }
+    .hive-who { font-weight: 650; color: var(--hive-text); font-size: 12.5px; }
+    .hive-claimHint { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 9%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
+    .hive-lostPill { display: inline-flex; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--hive-warn) 15%, transparent); color: var(--hive-warn); font-weight: 600; font-size: 11px; }
+    .hive-cardTime { margin-left: auto; color: var(--hive-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    /* table */
+    .hive-tableWrap { overflow: auto; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface); }
+    .hive-table { width: 100%; min-width: 940px; border-collapse: collapse; font-size: 12.5px; }
+    .hive-table th { padding: 11px 14px; background: color-mix(in srgb, var(--hive-text) 5%, var(--hive-surface)); color: var(--hive-muted); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
+    .hive-table td { padding: 13px 14px; border-top: 1px solid var(--hive-line); vertical-align: middle; }
+    .hive-table tbody tr { cursor: pointer; }
+    .hive-table tbody tr:hover { background: color-mix(in srgb, var(--hive-ink) 5%, var(--hive-surface)); }
+    .hive-taskCell { min-width: 250px; }
+    .hive-taskCell .hive-mono { color: var(--hive-muted); margin-right: 9px; white-space: nowrap; }
+    .hive-taskLink { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 9px; max-width: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .hive-taskLink:hover .hive-taskTitle { text-decoration: underline; text-underline-offset: 3px; }
+    .hive-taskLink .hive-taskTitle { text-decoration: none; }
+    .hive-taskTitle { font-weight: 600; overflow-wrap: anywhere; }
+    .hive-statusText { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .hive-sdot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
+    .hive-timeCell { white-space: nowrap; color: var(--hive-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+    .hive-timeEmpty { opacity: .6; }
+
+
+    /* expert center */
+    .hive-subTabs { display: flex; align-items: center; gap: 6px; margin: 0 0 14px; padding-bottom: 10px; border-bottom: 1px solid var(--hive-line); }
+    .hive-subTab {
+      display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid transparent;
+      border-radius: 8px; background: transparent; color: var(--hive-muted); font-size: 13px; cursor: pointer;
+    }
+    .hive-subTab:hover { color: var(--hive-text); background: color-mix(in srgb, var(--hive-text) 5%, transparent); }
+    .hive-subTab.is-on { background: color-mix(in srgb, var(--hive-ink) 10%, var(--hive-surface)); border-color: color-mix(in srgb, var(--hive-ink) 28%, var(--hive-line)); color: var(--hive-ink-lit); font-weight: 650; }
+    .hive-expertIntro { margin-bottom: 14px; padding: 11px 14px; border: 1px dashed var(--hive-line-strong); border-radius: 10px; background: color-mix(in srgb, var(--hive-text) 2%, transparent); color: var(--hive-muted); font-size: 12.5px; line-height: 1.7; }
+    .hive-expertStats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0 0 12px; color: var(--hive-muted); font-size: 12px; }
+    .hive-expertStats span + span::before { content: "·"; margin-right: 18px; color: var(--hive-line-strong); }
+    .hive-catTabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+    .hive-catTab {
+      display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border: 1px solid var(--hive-line);
+      border-radius: 999px; background: var(--hive-surface); color: var(--hive-muted); font-size: 12px; cursor: pointer;
+    }
+    .hive-catTab:hover { border-color: color-mix(in srgb, var(--hive-ink) 38%, var(--hive-line)); color: var(--hive-text); }
+    .hive-catTab.is-on { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 650; }
+    .hive-catTab.is-on .hive-count { background: rgba(255,255,255,.22); color: #fff; }
+    .hive-avatar {
+      display: inline-flex; align-items: center; justify-content: center; flex: none; text-align: center;
+      border: 1px solid var(--hive-line); user-select: none;
+    }
+    .hive-avatar--sm { border-radius: 9px !important; }
+    .hive-agentHead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hive-agentHeadText { min-width: 0; }
+    .hive-agentTopRight { display: flex; align-items: center; gap: 6px; flex: none; }
+    .hive-agent.is-pinned { border-color: color-mix(in srgb, var(--hive-ink) 45%, var(--hive-line)); box-shadow: inset 3px 0 0 var(--hive-ink); }
+    .hive-agentBadges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 10px; }
+    .hive-catBadge { padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 10%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
+    .hive-tag { padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--hive-text) 6%, transparent); color: var(--hive-muted); font-size: 11.5px; }
+    .hive-srcBadge { padding: 2px 7px; border: 1px solid var(--hive-line); border-radius: 6px; color: var(--hive-muted); font-size: 11.5px; }
+    .hive-pin { padding: 2px 7px; border-radius: 6px; background: color-mix(in srgb, var(--hive-warn) 16%, transparent); color: var(--hive-warn); font-size: 11.5px; font-weight: 600; }
+    .hive-agentActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: flex-end; }
+    .hive-agentFoot { flex-wrap: wrap; }
+    .hive-builtinGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .hive-builtin { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px 14px; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface); }
+    .hive-builtinTop { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hive-builtinDesc { margin: 10px 0 8px !important; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; }
+    .hive-builtinFields { display: flex; flex-direction: column; gap: 6px; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
+    .hive-builtinFields b { color: var(--hive-text); font-weight: 600; }
+    .hive-builtinFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
+    .hive-builtinFoot .hive-caps { margin-top: 0; }
+    .hive-summonPicker { display: flex; flex-direction: column; gap: 6px; }
+    .hive-searchWrap--block { margin-left: 0; width: 100%; display: flex; margin-bottom: 6px; }
+    .hive-searchWrap--block .hive-search { width: 100%; }
+    .hive-summonGroupTitle { margin: 10px 0 2px; color: var(--hive-muted); font-size: 11.5px; font-weight: 650; letter-spacing: .2px; }
+    .hive-summonRow {
+      display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid var(--hive-line);
+      border-radius: 10px; background: var(--hive-surface); color: var(--hive-text); text-align: left; cursor: pointer;
+    }
+    .hive-summonRow:hover { border-color: color-mix(in srgb, var(--hive-ink) 40%, var(--hive-line)); background: color-mix(in srgb, var(--hive-ink) 4%, var(--hive-surface)); }
+    .hive-summonRowText { display: flex; flex-direction: column; min-width: 0; gap: 2px; flex: 1; }
+    .hive-summonRowText b { font-size: 13px; font-weight: 650; }
+    .hive-summonRowText b em { margin-left: 6px; color: var(--hive-muted); font-size: 11px; font-style: normal; font-weight: 500; }
+    .hive-summonRowText small { color: var(--hive-muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .hive-summonRowMeta { flex: none; color: var(--hive-muted); font-size: 11.5px; white-space: nowrap; }
+    .hive-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--hive-line); padding-bottom: 2px; }
+    .hive-tab {
+      height: 34px; padding: 0 12px; border: 0; border-bottom: 2px solid transparent; background: transparent;
+      color: var(--hive-muted); font-size: 13px; cursor: pointer;
+    }
+    .hive-tab:hover { color: var(--hive-text); }
+    .hive-tab.is-on { color: var(--hive-ink-lit); border-bottom-color: var(--hive-ink); font-weight: 650; }
+    .hive-avatarRow { display: flex; align-items: center; gap: 14px; padding: 10px 12px; border: 1px solid var(--hive-line); border-radius: 10px; }
+    .hive-avatarPicks { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .hive-emojiRow, .hive-colorRow { display: flex; flex-wrap: wrap; gap: 4px; }
+    .hive-emoji { width: 30px; height: 30px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: transparent; font-size: 17px; line-height: 1; cursor: pointer; }
+    .hive-emoji:hover { background: color-mix(in srgb, var(--hive-text) 6%, transparent); }
+    .hive-emoji.is-on { border-color: var(--hive-ink); background: color-mix(in srgb, var(--hive-ink) 12%, transparent); }
+    .hive-color { width: 20px; height: 20px; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
+    .hive-color.is-on { border-color: var(--hive-text); box-shadow: 0 0 0 2px var(--hive-surface) inset; }
+    .hive-expertDetail { display: flex; flex-direction: column; gap: 14px; }
+    .hive-expertHead { display: flex; align-items: center; gap: 12px; }
+    .hive-expertDesc { margin: 8px 0 0 !important; color: var(--hive-text); font-size: 13.5px; line-height: 1.7; }
+    .hive-readField { display: flex; flex-direction: column; gap: 5px; }
+    .hive-readLabel { color: var(--hive-muted); font-size: 12px; font-weight: 650; }
+    .hive-readValue { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.7; }
+    .hive-readSection { padding-top: 10px; border-top: 1px solid var(--hive-line); }
+    .hive-readTitle { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+    .hive-expertEvents { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+    .hive-expertEvents li { display: flex; flex-direction: column; gap: 2px; padding-left: 12px; border-left: 2px solid var(--hive-line); }
+    .hive-expertEventTime { color: var(--hive-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+    .hive-expertEvents b { font-size: 12.5px; font-weight: 650; }
+    .hive-expertEvents p { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
+    .hive-note { margin-top: 10px; color: var(--hive-muted); font-size: 12px; }
+    @media (max-width: 1100px) {
+      .hive-builtinGrid { grid-template-columns: 1fr; }
+    }
+
+    /* agent cards */
+    .hive-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .hive-agent { display: flex; flex-direction: column; min-width: 0; padding: 20px 21px 16px; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface); }
+    .hive-agentTop { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+    .hive-agentName { font-size: 22px; font-weight: 650; letter-spacing: -.5px; line-height: 1.25; }
+    .hive-ver { color: var(--hive-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .hive-agentRole { margin: 5px 0 12px !important; font-size: 13px; font-weight: 500; color: var(--hive-muted); }
+    .hive-agentPrompt { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; min-height: 63px; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
+    .hive-caps { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 15px; }
+    .hive-caps span { padding: 3px 8px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 9%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
+    .hive-agentFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 18px; padding-top: 13px; border-top: 1px solid var(--hive-line); }
+
+    /* empty state */
+    .hive-emptyState { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 260px; padding: 34px 22px; border: 1px dashed var(--hive-line-strong); border-radius: 12px; background: color-mix(in srgb, var(--hive-text) 2%, transparent); text-align: center; }
+    .hive-emptyIcon { color: var(--hive-ink-lit); margin-bottom: 8px; }
+    .hive-emptyTitle { font-size: 17px; font-weight: 650; }
+    .hive-emptyDesc { margin-top: 6px !important; max-width: 420px; color: var(--hive-muted); font-size: 13px; line-height: 1.65; }
+    .hive-emptyActions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+
+    /* dialogs */
+    .hive-dialog {
+      width: min(640px, calc(100vw - 28px)); max-height: min(86vh, 900px);
+      margin: auto; padding: 0; overflow: hidden;
+      border: 1px solid var(--hive-line-strong); border-radius: 16px;
+      background: var(--hive-surface); color: var(--hive-text);
+      font-family: var(--dsw-font-family, "Segoe UI", "Microsoft YaHei", sans-serif); font-size: 14px; line-height: 1.5;
+      box-shadow: 0 24px 70px rgba(4, 25, 18, .3);
+    }
+    .hive-dialog--wide { width: min(740px, calc(100vw - 28px)); }
+    .hive-dialog[open] { display: flex; flex-direction: column; }
+    .hive-dialog::backdrop { background: rgba(9, 27, 22, .46); backdrop-filter: blur(2px); }
+    .hive-dialogHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex: none; padding: 17px 20px 13px 24px; border-bottom: 1px solid var(--hive-line); }
+    .hive-dialogHeading { min-width: 0; }
+    .hive-dialogTitle { font-size: 18px; font-weight: 650; line-height: 1.4; letter-spacing: -.2px; overflow-wrap: anywhere; }
+    .hive-dialogSub { margin-top: 4px !important; color: var(--hive-muted); font-size: 12.5px; }
+    .hive-dialogBody { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 18px 24px 22px; }
+    .hive-dialogFoot { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 9px; padding: 13px 24px; border-top: 1px solid var(--hive-line); background: var(--hive-surface); }
+    .hive-confirmText { font-size: 12.5px; color: var(--hive-text); max-width: 360px; }
+    .hive-loadingBody { display: flex; align-items: center; justify-content: center; min-height: 190px; color: var(--hive-muted); font-size: 13px; }
+    .hive-resetText { color: var(--hive-text); font-size: 13.5px; line-height: 1.8; }
+
+    /* agent form */
+    .hive-presetRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 2px; }
+    .hive-presetSelect { max-width: 230px; font-size: 12.5px; min-height: 32px; height: 32px; }
+    .hive-promptBox { min-height: 128px; }
+    .hive-capGroup { padding-top: 2px; }
+    .hive-capHead { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; }
+    .hive-capHead b { font-size: 12.5px; font-weight: 650; }
+    .hive-capHead small { font-size: 11.5px; color: var(--hive-muted); }
+    .hive-capCount { margin-left: auto; white-space: nowrap; }
+    .hive-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+    .hive-pick { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--hive-line); border-radius: 8px; background: var(--hive-surface); color: var(--hive-text); font-size: 12.5px; cursor: pointer; user-select: none; }
+    .hive-pick:hover { border-color: color-mix(in srgb, var(--hive-ink) 42%, var(--hive-line)); }
+    .hive-pick:has(input:checked) { border-color: color-mix(in srgb, var(--hive-ink) 52%, var(--hive-line)); background: color-mix(in srgb, var(--hive-ink) 9%, var(--hive-surface)); color: var(--hive-ink-lit); font-weight: 600; }
+    .hive-pick input { width: 14px; height: 14px; margin: 0; accent-color: var(--hive-ink); }
+
+    /* task detail */
+    .hive-detailTop { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+    .hive-detailTitle { font-size: 20px; font-weight: 650; line-height: 1.45; letter-spacing: -.25px; overflow-wrap: anywhere; }
+    .hive-detailBadges { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; flex: none; }
+    .hive-statusPill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px 3px 6px; border: 1px solid var(--hive-line); border-radius: 999px; background: var(--hive-surface); font-size: 12px; font-weight: 600; white-space: nowrap; }
+    .hive-detailDesc { margin: 10px 0 15px !important; font-size: 13px; line-height: 1.75; }
+    .hive-metaGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 24px; padding: 12px 14px; border: 1px solid var(--hive-line); border-radius: 10px; background: color-mix(in srgb, var(--hive-text) 2%, var(--hive-surface)); }
+    .hive-metaRow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; padding: 4px 0; font-size: 12.5px; }
+    .hive-metaLabel { flex: none; color: var(--hive-muted); }
+    .hive-metaRow > span:last-child, .hive-timeValue { text-align: right; overflow-wrap: anywhere; }
+    .hive-timeValue { font-variant-numeric: tabular-nums; font-size: 12px; }
+    .hive-timeEmpty { opacity: .7; }
+    .hive-lostNote { display: flex; gap: 8px; align-items: baseline; margin-top: 10px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--hive-warn) 32%, var(--hive-line)); border-radius: 8px; background: color-mix(in srgb, var(--hive-warn) 9%, var(--hive-surface)); color: var(--hive-text); font-size: 12.5px; line-height: 1.6; }
+    .hive-lostNote strong { color: var(--hive-warn); flex: none; }
+    .hive-inlineWarn { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 8px 11px; border: 1px solid color-mix(in srgb, var(--hive-warn) 32%, var(--hive-line)); border-radius: 8px; background: color-mix(in srgb, var(--hive-warn) 8%, var(--hive-surface)); font-size: 12.5px; }
+    .hive-subagentSection { margin-top: 15px; padding: 14px; border: 1px solid var(--hive-line); border-radius: 10px; background: color-mix(in srgb, var(--hive-ink) 3%, var(--hive-surface)); }
+    .hive-subagentHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .hive-subagentTitle { margin: 0 !important; font-size: 14px; font-weight: 650; }
+    .hive-subagentHeadRight { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .hive-subagentHint { font-size: 11.5px; color: var(--hive-muted); }
+    .hive-subagentLoading { display: flex; align-items: center; min-height: 52px; padding: 8px 0 0; color: var(--hive-muted); font-size: 12.5px; }
+    .hive-subagentNote { margin: 9px 0 0 !important; padding: 8px 10px; border-radius: 7px; background: color-mix(in srgb, var(--hive-warn) 9%, transparent); color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
+    .hive-emptyMini { margin-top: 10px; padding: 14px 12px; border: 1px dashed var(--hive-line-strong); border-radius: 8px; color: var(--hive-muted); font-size: 12.5px; line-height: 1.65; text-align: center; }
+    .hive-sessionList { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .hive-sessionItem { padding: 10px 11px; border: 1px solid var(--hive-line); border-radius: 9px; background: var(--hive-surface); }
+    .hive-sessionItem.is-active { border-color: color-mix(in srgb, var(--hive-ink) 46%, var(--hive-line)); box-shadow: 0 0 0 2px color-mix(in srgb, var(--hive-ink) 10%, transparent); }
+    .hive-sessionTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .hive-sessionGlyph { color: var(--hive-ink-lit); font-size: 12px; }
+    .hive-sessionName { font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
+    .hive-badge { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 600; white-space: nowrap; color: var(--hive-muted); background: color-mix(in srgb, var(--hive-text) 7%, transparent); }
+    .hive-badge--linked { background: color-mix(in srgb, var(--hive-success) 16%, transparent); color: var(--hive-success); }
+    .hive-badge--matched { background: color-mix(in srgb, var(--hive-ink) 12%, transparent); color: var(--hive-ink-lit); }
+    .hive-sessionMeta { margin-top: 4px; color: var(--hive-muted); font-size: 11.5px; line-height: 1.55; overflow-wrap: anywhere; }
+    .hive-sessionSummary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px !important; color: var(--hive-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+    .hive-sessionActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .hive-sessionActions .hive-btn { height: 28px; padding: 0 9px; font-size: 11.5px; }
+    .hive-transcript { margin-top: 12px; border: 1px solid var(--hive-line); border-radius: 10px; background: var(--hive-surface); overflow: hidden; }
+    .hive-transcriptHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 12px; border-bottom: 1px solid var(--hive-line); background: color-mix(in srgb, var(--hive-text) 3%, var(--hive-surface)); }
+    .hive-transcriptHeading { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .hive-transcriptHeading strong { font-size: 12.5px; font-weight: 650; overflow-wrap: anywhere; }
+    .hive-transcriptMeta { color: var(--hive-muted); font-size: 11px; }
+    .hive-transcriptActions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .hive-sessionMsgs { list-style: none; margin: 0; padding: 10px 12px; max-height: 330px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+    .hive-smsg { margin: 0; padding: 8px 10px; border: 1px solid var(--hive-line); border-radius: 8px; font-size: 12.5px; line-height: 1.65; }
+    .hive-smsg--user { border-color: color-mix(in srgb, var(--hive-ink) 22%, var(--hive-line)); background: color-mix(in srgb, var(--hive-ink) 7%, var(--hive-surface)); }
+    .hive-smsg--tool { padding: 0; border: 0; background: transparent; }
+    .hive-smsgHead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 3px; }
+    .hive-smsgRole { color: var(--hive-muted); font-size: 11px; font-weight: 650; }
+    .hive-smsgHead time, .hive-toolCall summary time { color: var(--hive-muted); font-size: 10.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .hive-smsgText { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+    .hive-toolCall { border: 1px solid var(--hive-line); border-radius: 7px; background: color-mix(in srgb, var(--hive-text) 2%, transparent); }
+    .hive-toolCall summary { display: flex; align-items: center; gap: 6px; padding: 6px 9px; cursor: pointer; font-size: 11.5px; }
+    .hive-toolCall summary time { margin-left: auto; }
+    .hive-toolTag { display: inline-flex; padding: 1px 5px; border-radius: 4px; color: var(--hive-muted); background: color-mix(in srgb, var(--hive-text) 7%, transparent); font-size: 10.5px; font-weight: 600; flex: none; }
+    .hive-toolTag.is-error { color: var(--hive-danger); background: color-mix(in srgb, var(--hive-danger) 10%, transparent); }
+    .hive-toolName { font-weight: 600; font-size: 11.5px; overflow-wrap: anywhere; }
+    .hive-toolBlock { padding: 6px 9px 8px; border-top: 1px solid var(--hive-line); }
+    .hive-toolLabel { display: block; margin-bottom: 4px; color: var(--hive-muted); font-size: 10.5px; font-weight: 650; }
+    .hive-toolPre { max-height: 180px; overflow: auto; font-family: Consolas, "SFMono-Regular", monospace !important; font-size: 11px !important; line-height: 1.55 !important; }
+    .hive-transcriptFoot { padding: 8px 12px; border-top: 1px solid var(--hive-line); color: var(--hive-muted); font-size: 11px; }
+    .hive-submission { margin-top: 13px; padding: 12px 14px; border: 1px solid var(--hive-line); border-radius: 10px; background: var(--hive-surface); }
+    .hive-submissionHead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+    .hive-submissionHead time { color: var(--hive-muted); font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .hive-submission p { margin-top: 7px !important; }
+    .hive-actionBox { margin-top: 15px; padding: 14px; border: 1px solid var(--hive-line); border-radius: 10px; background: color-mix(in srgb, var(--hive-text) 2%, var(--hive-surface)); }
+    .hive-actionSection + .hive-actionSection { margin-top: 13px; padding-top: 13px; border-top: 1px dashed var(--hive-line-strong); }
+    .hive-actionSection .hive-actionHint { margin: 3px 0 7px !important; }
+    .hive-actionRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .hive-actionHint { font-size: 11.5px; color: var(--hive-muted); line-height: 1.5; }
+    .hive-releaseBox { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--hive-line-strong); }
+    .hive-readonly { margin-top: 13px !important; padding: 9px 12px; border-radius: 8px; background: color-mix(in srgb, var(--hive-success) 9%, var(--hive-surface)); color: var(--hive-success); font-size: 12.5px; }
+    .hive-details { margin-top: 14px; padding: 11px 14px; border-radius: 8px; background: color-mix(in srgb, var(--hive-text) 3%, var(--hive-surface)); border: 1px solid var(--hive-line); }
+    .hive-details summary { font-size: 12.5px; font-weight: 650; cursor: pointer; }
+    .hive-pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; font-family: inherit; font-size: 12.5px; line-height: 1.7; }
+    .hive-snapshotPre { margin-top: 8px !important; }
+    .hive-sectionTitle { margin: 20px 0 9px !important; font-size: 14px; font-weight: 650; }
+    .hive-timeline { display: flex; flex-direction: column; gap: 9px; }
+    .hive-roundLabel { display: flex; align-items: center; gap: 9px; margin-top: 4px; color: var(--hive-muted); font-size: 11.5px; font-weight: 650; letter-spacing: .2px; }
+    .hive-roundLabel::after { content: ""; flex: 1; height: 1px; background: var(--hive-line); }
+    .hive-event { padding: 10px 13px 11px; border: 1px solid var(--hive-line); border-left: 3px solid color-mix(in srgb, var(--hive-ink) 55%, var(--hive-line)); border-radius: 8px; background: var(--hive-surface); }
+    .hive-eventHead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+    .hive-eventHead b { font-size: 12.5px; font-weight: 650; }
+    .hive-eventHead time { flex: none; color: var(--hive-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    .hive-event p { margin-top: 4px !important; }
+    .hive-moreRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--hive-muted); font-size: 12px; }
+    .hive-toast {
+      position: fixed; right: 24px; bottom: 24px; z-index: 50; max-width: min(420px, calc(100vw - 32px));
+      padding: 10px 14px; border: 1px solid var(--hive-line-strong); border-radius: 10px;
+      background: var(--dsw-alias-bg-overlay, var(--hive-surface)); color: var(--hive-text);
+      box-shadow: 0 12px 34px rgba(0, 0, 0, .2); font-size: 13px; line-height: 1.55;
+    }
+
+    /* boot / error */
+    .hive-boot { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 32px; text-align: center; color: var(--hive-text); }
+    .hive-boot .hive-mark { color: var(--hive-ink-lit); margin-bottom: 4px; }
+    .hive-bootTitle { font-size: 22px; font-weight: 650; letter-spacing: -.3px; }
+    .hive-bootText { color: var(--hive-muted); font-size: 13px; }
+    .hive-bootError { max-width: 520px; color: var(--hive-danger); font-size: 13px; line-height: 1.7; }
+
+    @media (max-width: 1180px) {
+      .hive-agents { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .hive-overview { gap: 3%; }
+      .hive-progressBox { width: 30%; }
+      .hive-metrics { gap: 3vw; padding-left: 3%; }
+    }
+    @media (max-width: 1060px) {
+      .hive-topbar { flex-wrap: wrap; min-height: 0; padding: 10px 22px; gap: 8px 16px; }
+      .hive-nav { order: 3; flex: 0 0 100%; height: 34px; gap: 22px; }
+      .hive-content { padding: 22px 22px 44px; }
+      .hive-board { grid-template-columns: repeat(4, minmax(232px, 1fr)); overflow-x: auto; padding-bottom: 8px; }
+    }
+    @media (max-width: 820px) {
+      .hive-brandSub { display: none; }
+      .hive-syncLabel { display: none; }
+      .hive-overview { display: block; padding: 22px 24px; }
+      .hive-progressBox { width: 100%; }
+      .hive-metrics { margin-top: 14px; padding: 15px 0 0; border-left: 0; border-top: 1px solid rgba(255,255,255,.16); justify-content: space-between; gap: 10px 16px; }
+      .hive-wave { width: 68%; opacity: .45; }
+      .hive-metaGrid { grid-template-columns: 1fr; }
+      .hive-searchWrap { flex: 1 1 100%; order: 3; margin-left: 0; }
+      .hive-searchWrap .hive-search { width: 100%; }
+      .hive-tools .hive-select { flex: 1 1 140px; }
+      .hive-detailTop { display: block; }
+      .hive-detailBadges { justify-content: flex-start; margin-top: 8px; }
+    }
+    @media (max-width: 640px) {
+      .hive-content { padding: 18px 14px 40px; }
+      .hive-topbar { padding: 9px 14px; }
+      .hive-navRight { gap: 6px; }
+      .hive-chip { display: none; }
+      .hive-pageHead h1 { font-size: 22px; }
+      .hive-pageAction { padding: 0 12px; }
+      .hive-agents { grid-template-columns: 1fr; }
+      .hive-formGrid { grid-template-columns: 1fr; }
+      .hive-dialogHead { padding: 14px 14px 11px 18px; }
+      .hive-dialogBody { padding: 15px 18px 18px; }
+      .hive-dialogFoot { padding: 11px 18px; }
+      .hive-marker { display: none; }
+      .hive-metrics { flex-wrap: wrap; }
+      .hive-metric b { font-size: 25px; }
+      .hive-number { font-size: 36px; }
+      .hive-number small { flex-basis: 100%; margin-left: 0; }
+      .hive-formError, .hive-actionError { font-size: 12px; }
+      .hive-eventHead { display: block; }
+      .hive-eventHead time { display: block; margin-top: 2px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .hive-root * { transition: none !important; animation: none !important; }
+      .hive-spinner { animation-duration: 2s; }
+    }
+    `;
+
+    function apply(ctx) {
+      ctx.effect(() => {
+        const style = document.createElement('style');
+        style.dataset.dshHive = 'styles';
+        style.textContent = CSS;
+        document.head.appendChild(style);
+        return () => style.remove();
+      }, 'dsh-hive: styles');
+
+      ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        name: 'sidebar.panellist',
+        id: 'hive',
+        order: 40,
+        label: '蜂群协作台',
+      }, HivePanelIcon));
+
+      ctx.slots.inject('main', () => ctx.slots.register({
+        name: 'main',
+        key: 'hive',
+        inject: () => ({
+          openSession: (sessionId) => {
+            const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : ctx.uiWorkspace;
+            if (workspace && typeof workspace.openSession === 'function') {
+              workspace.openSession(sessionId);
+            }
+          },
+        }),
+      }, HivePanel));
+    }
+
+    return { inject: ['slots'], apply };
+  },
+});

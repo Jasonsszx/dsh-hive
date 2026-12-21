@@ -1,0 +1,61 @@
+{
+  "name": "@local/dsh-hive",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Hive swarm workspace (DSH plugin): shared task board, WorkBuddy-style expert center with built-in expert library and summon, claim list, and real DSH subagent sessions linked to tasks.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "test",
+    "locale",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "hive",
+    "swarm",
+    "task-board",
+    "agent-team",
+    "expert-center"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check lib/store.js && node --check lib/routes.js && node --check client.js",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Jasonsszx/dsh-hive.git"
+  },
+  "homepage": "https://github.com/Jasonsszx/dsh-hive",
+  "bugs": {
+    "url": "https://github.com/Jasonsszx/dsh-hive/issues"
+  },
+  "author": "Jasonsszx"
+}
