@@ -11,7 +11,17 @@ window.__ModuleLoader__.load({
     const STATUS_COLOR = ['#8a9591', '#5476c8', '#c28c35', '#238763'];
     const PRIORITY_LABEL = { high: '高', medium: '中', low: '低' };
     const PRIORITY_COLOR = { high: '#d0664f', medium: '#b59453', low: '#81938b' };
-    const PAGE_TITLES = ['共享任务板', 'Agent 中心', '认领清单', 'Skill 中心', 'MCP 中心', '知识库'];
+    const PAGE_TITLES = ['共享任务板', '任务流面板', '认领清单', 'Agent 中心', 'Skill 中心', 'MCP 中心', '知识库'];
+    const FLOW_COLORS = ['emerald', 'sky', 'amber', 'violet', 'rose', 'teal'];
+    const FLOW_COLOR_HEX = {
+      emerald: '#238763',
+      sky: '#3d7fa6',
+      amber: '#b58532',
+      violet: '#7a63b8',
+      rose: '#c05a7a',
+      teal: '#2c8c8c',
+    };
+    const FLOW_COLOR_NAMES = { emerald: '翠绿', sky: '天蓝', amber: '琥珀', violet: '紫罗兰', rose: '玫红', teal: '青碧' };
     const SNAPSHOT_URL = '/__dsh-hive/snapshot';
     const TASK_URL = '/__dsh-hive/task';
     const AGENT_URL = '/__dsh-hive/agent';
@@ -384,8 +394,12 @@ window.__ModuleLoader__.load({
         category: (defaults && defaults.category) || '',
         description: (defaults && defaults.description) || '',
         priority: 'medium',
+        flowId: (defaults && defaults.flowId) || '',
+        dependsOn: (defaults && Array.isArray(defaults.dependsOn)) ? [...defaults.dependsOn] : [],
       }));
       const [busy, setBusy] = useState(false);
+      const flows = (snapshot && snapshot.flows) || [];
+      const dependencyOptions = (snapshot && snapshot.tasks) || [];
       const [error, setError] = useState('');
       const [fieldErrors, setFieldErrors] = useState({});
       const requestId = useRef(null);
@@ -423,7 +437,7 @@ window.__ModuleLoader__.load({
         setError('');
         const result = await call(
           'task.create',
-          { title, category, description, priority: form.priority },
+          { title, category, description, priority: form.priority, flowId: form.flowId || undefined, dependsOn: form.dependsOn },
           requestId.current,
         );
         setBusy(false);
@@ -545,6 +559,54 @@ window.__ModuleLoader__.load({
               h('option', { value: 'low' }, '低'),
             ),
             h(FieldError, { id: 'hive-task-priority-error', message: fieldErrors.priority }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-task-flow', optional: true }, '所属任务流'),
+            h(
+              'select',
+              {
+                id: 'hive-task-flow',
+                className: 'hive-select',
+                value: form.flowId,
+                onChange: (event) => update('flowId', event.target.value),
+              },
+              h('option', { value: '' }, '不归属任务流'),
+              flows.map((flow) => h('option', { key: flow.id, value: flow.id }, flow.name)),
+            ),
+            h(FieldError, { id: 'hive-task-flow-error', message: fieldErrors.flowId }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-task-deps' }, '前置依赖（可多选）'),
+            h(
+              'div',
+              { className: 'hive-depPick', id: 'hive-task-deps', role: 'group', 'aria-label': '前置依赖任务' },
+              dependencyOptions.length === 0
+                ? h('span', { className: 'hive-fieldHint' }, '暂无可依赖的任务')
+                : dependencyOptions.map((task) =>
+                    h(
+                      'label',
+                      { key: task.id, className: 'hive-depOption' },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: form.dependsOn.includes(task.id),
+                        onChange: (event) =>
+                          setForm((previous) => ({
+                            ...previous,
+                            dependsOn: event.target.checked
+                              ? [...previous.dependsOn, task.id]
+                              : previous.dependsOn.filter((id) => id !== task.id),
+                          })),
+                      }),
+                      h('span', null, task.id, ' ', task.title),
+                    ),
+                  ),
+            ),
+            h('p', { className: 'hive-formNote' }, '依赖任务验收完成后，本任务才可以被认领。'),
+            h(FieldError, { id: 'hive-task-deps-error', message: fieldErrors.dependsOn }),
           ),
         ),
       );
@@ -3437,6 +3499,601 @@ window.__ModuleLoader__.load({
       );
     }
 
+
+    // ------------------------------------------------------------ task flow board
+
+    const FLOW_CARD_W = 252;
+    const FLOW_CARD_H = 74;
+    const FLOW_GAP_X = 64;
+    const FLOW_GAP_Y = 20;
+    const FLOW_PAD = 22;
+    const FLOW_COL_SPAN = FLOW_CARD_W + FLOW_GAP_X;
+    const FLOW_ROW_SPAN = FLOW_CARD_H + FLOW_GAP_Y;
+    const FLOW_GROUP_PAD = 14;
+    const FLOW_GROUP_TITLE = 26;
+    const FLOW_BAND_GAP = 14;
+
+    /**
+     * Lay tasks out left-to-right by dependency depth. Tasks of the same flow
+     * are clustered vertically into one band so each flow gets visible dashed
+     * "lanes" (a flow can span several columns, and bands may share columns).
+     * Edges are routed vertically through the empty gutter between columns so
+     * long connections never cross a card.
+     */
+    function computeFlowLayout(items, edges, flows = []) {
+      const byId = new Map(items.map((task) => [task.id, task]));
+      const preds = new Map();
+      const succs = new Map();
+      for (const task of items) {
+        preds.set(task.id, []);
+        succs.set(task.id, []);
+      }
+      for (const edge of edges) {
+        if (!preds.has(edge.to) || !succs.has(edge.from)) continue;
+        preds.get(edge.to).push(edge.from);
+        succs.get(edge.from).push(edge.to);
+      }
+      const depth = new Map();
+      const visiting = new Set();
+      function visit(id) {
+        if (depth.has(id)) return depth.get(id);
+        if (visiting.has(id)) return 0;
+        visiting.add(id);
+        let level = 0;
+        for (const pred of preds.get(id) || []) level = Math.max(level, visit(pred) + 1);
+        visiting.delete(id);
+        depth.set(id, level);
+        return level;
+      }
+      for (const task of items) visit(task.id);
+
+      const flowOrder = new Map();
+      for (let i = 0; i < flows.length; i += 1) flowOrder.set(flows[i].id, i);
+      // Tasks with no flow are grouped with the band they depend on / feed;
+      // only truly standalone tasks get their own ungrouped band.
+      const flowKeyOf = (task) => (task.flowId && flowOrder.has(task.flowId) ? task.flowId : null);
+      const assignKey = new Map();
+      const visitFlow = (id) => {
+        if (assignKey.has(id)) return assignKey.get(id);
+        assignKey.set(id, null);
+        const direct = flowKeyOf(byId.get(id));
+        if (direct !== null) {
+          assignKey.set(id, direct);
+          return direct;
+        }
+        let found = direct;
+        if (found === null) {
+          const related = [...(preds.get(id) || []), ...(succs.get(id) || [])].find((other) => assignKey.get(other) !== undefined && assignKey.get(other) !== null)
+            || [...(preds.get(id) || []), ...(succs.get(id) || [])].find((other) => flowKeyOf(byId.get(other)) !== null);
+          if (related) found = visitFlow(related);
+        }
+        assignKey.set(id, found);
+        return found;
+      };
+      for (const task of items) visitFlow(task.id);
+      const bands = new Map();
+      for (const task of items) {
+        const key = assignKey.get(task.id) || null;
+        if (!bands.has(key)) bands.set(key, []);
+        bands.get(key).push(task);
+      }
+      const bandKeys = [...bands.keys()].sort((a, b) => {
+        if (a === null) return 1;
+        if (b === null) return -1;
+        const da = Math.min(...[...bands.get(a)].map((t) => depth.get(t.id) || 0));
+        const db = Math.min(...[...bands.get(b)].map((t) => depth.get(t.id) || 0));
+        if (da !== db) return da - db;
+        return (flowOrder.get(a) ?? 999) - (flowOrder.get(b) ?? 999);
+      });
+
+      const positions = new Map();
+      const rowOf = new Map();
+      const bandRects = [];
+      let cursorY = FLOW_PAD;
+      for (const key of bandKeys) {
+        const members = [...bands.get(key)];
+        const minLevel = Math.min(...members.map((task) => depth.get(task.id) || 0));
+        const name = key === null ? '未归属任务流' : (flows.find((flow) => flow.id === key)?.name || '');
+        const color = key === null ? 'emerald' : (flows.find((flow) => flow.id === key)?.color || 'emerald');
+        // Rows inside a band count up from its own smallest depth, so the band
+        // starts right above its first card and never reserves an empty top row.
+        const rowsByLevel = new Map();
+        for (const task of members) {
+          const level = depth.get(task.id) || 0;
+          if (!rowsByLevel.has(level)) rowsByLevel.set(level, []);
+          rowsByLevel.get(level).push(task);
+        }
+        const levelKeys = [...rowsByLevel.keys()].sort((a, b) => a - b);
+        const placedRows = new Set();
+        const bandStartY = cursorY + FLOW_GROUP_TITLE;
+        let bandBottom = bandStartY;
+        for (const level of levelKeys) {
+          const column = rowsByLevel.get(level);
+          const values = new Map();
+          for (const task of column) {
+            const wantedRows = (preds.get(task.id) || [])
+              .map((pred) => rowOf.get(pred))
+              .filter((row) => row !== undefined);
+            values.set(task.id, wantedRows.length ? Math.min(...wantedRows) : Infinity);
+          }
+          column.sort((a, b) => {
+            const wa = values.get(a.id);
+            const wb = values.get(b.id);
+            if (wa !== wb) {
+              if (wa === Infinity) return 1;
+              if (wb === Infinity) return -1;
+              return wa - wb;
+            }
+            return a.id.localeCompare(b.id);
+          });
+          for (const task of column) {
+            const wanted = values.get(task.id);
+            let row = Number.isFinite(wanted) ? Math.round(wanted) : 0;
+            while (placedRows.has(row)) row += 1;
+            placedRows.add(row);
+            rowOf.set(task.id, row);
+            const y = bandStartY + row * FLOW_ROW_SPAN;
+            // Local columns keep the band compact; cross-band edges are routed
+            // by flowEdgePath instead of forcing a band-wide empty column.
+            const x = FLOW_PAD + (level - minLevel) * FLOW_COL_SPAN;
+            positions.set(task.id, { x, y, flowId: key, level, row });
+            bandBottom = Math.max(bandBottom, y + FLOW_CARD_H);
+          }
+        }
+        let left = Infinity;
+        let right = -Infinity;
+        for (const task of members) {
+          const position = positions.get(task.id);
+          left = Math.min(left, position.x);
+          right = Math.max(right, position.x + FLOW_CARD_W);
+        }
+        bandRects.push({
+          flowId: key,
+          name,
+          color,
+          left: left - FLOW_GROUP_PAD,
+          top: cursorY,
+          width: right - left + FLOW_GROUP_PAD * 2,
+          height: bandBottom - cursorY + FLOW_GROUP_PAD,
+        });
+        cursorY = bandBottom + FLOW_GROUP_PAD + FLOW_BAND_GAP;
+      }
+      const cols = Math.max(1, ...items.map((task) => (depth.get(task.id) || 0) + 1));
+      const width = Math.max(420, Math.ceil(FLOW_PAD * 2 + (cols - 1) * FLOW_COL_SPAN + FLOW_CARD_W + FLOW_GROUP_PAD * 2));
+      const height = Math.max(260, Math.ceil(cursorY - FLOW_BAND_GAP + FLOW_GROUP_PAD));
+      return {
+        positions,
+        bandRects,
+        width,
+        height,
+        columns: cols,
+      };
+    }
+
+    /**
+     * Route one edge: horizontal when the target sits in the same row, otherwise
+     * a vertical gutter channel in the gap right after the source card.
+     */
+    function flowEdgePath(from, to) {
+      const x1 = from.x + FLOW_CARD_W;
+      const y1 = from.y + FLOW_CARD_H / 2;
+      const x2 = to.x - 7;
+      const y2 = to.y + FLOW_CARD_H / 2;
+      if (to.y === from.y) return 'M' + x1 + ' ' + y1 + ' H ' + x2;
+      const gutter = from.x + FLOW_CARD_W + FLOW_GAP_X / 2;
+      return 'M' + x1 + ' ' + y1 + ' H ' + gutter + ' V ' + y2 + ' H ' + x2;
+    }
+
+    function FlowMiniCard({ task, snapshot, agentMap, className, style, onOpen, hasSuccessor }) {
+      const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
+      const lost = isLost(task, snapshot);
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: ['hive-flowCard', 'hive-flowCard--' + task.status, className || ''].filter(Boolean).join(' '),
+          style,
+          title: '查看 ' + task.id + ' · ' + task.title,
+          'aria-label': '任务 ' + task.id + ' ' + task.title + '，' + STATUS_LABEL[task.status],
+          onClick: () => onOpen(task.id),
+        },
+        h(
+          'span',
+          { className: 'hive-flowCardTop' },
+          h('span', { className: 'hive-flowCardId' }, task.id),
+          h('span', { className: 'hive-flowCardStatus' }, STATUS_LABEL[task.status]),
+        ),
+        h('span', { className: 'hive-flowCardTitle' }, task.title),
+        h(
+          'span',
+          { className: 'hive-flowCardFoot' },
+          agent
+            ? h('span', { className: 'hive-flowCardAgent' }, agent.name + (agent.deleted ? '（已删除）' : ''))
+            : h('span', { className: 'hive-flowCardAgent hive-flowCardAgent--none' }, '待认领'),
+          lost ? h('span', { className: 'hive-flowCardLost' }, '失联') : null,
+        ),
+      );
+    }
+
+    function FlowPanel({ snapshot, agentMap, onOpen, onCreate, onEdit, onDelete, onSwarm, flowSelect = '', flowQuery = '' }) {
+      const allTasks = (snapshot && snapshot.tasks) || [];
+      const flows = (snapshot && snapshot.flows) || [];
+      const needle = flowQuery.trim().toLowerCase();
+      const tasks = allTasks.filter((task) => {
+        if (flowSelect && task.flowId !== flowSelect) return false;
+        if (needle && !`${task.title} ${task.id}`.toLowerCase().includes(needle)) return false;
+        return true;
+      });
+      const byId = new Map(tasks.map((task) => [task.id, task]));
+      const edges = [];
+      for (const task of tasks) {
+        for (const dep of task.dependsOn || []) {
+          if (byId.has(dep)) edges.push({ from: dep, to: task.id });
+        }
+      }
+      const layout = computeFlowLayout(tasks, edges, flows);
+      const blockingIds = (task) => (task.dependsOn || []).filter((dep) => {
+        const dependency = byId.get(dep);
+        return dependency && dependency.status !== 'accepted';
+      });
+      const isBlocked = (task) => task.status === 'pending' && blockingIds(task).length > 0;
+      const flowTasks = (flowId) => tasks.filter((task) => task.flowId === flowId);
+
+      const canvas = h(
+        'div',
+        { className: 'hive-flowCanvas', role: 'list', 'aria-label': '任务流依赖图' },
+        h(
+          'svg',
+          {
+            className: 'hive-flowEdges',
+            width: layout.width,
+            height: layout.height,
+            viewBox: '0 0 ' + layout.width + ' ' + layout.height,
+            'aria-hidden': 'true',
+            focusable: 'false',
+          },
+          edges.map((edge, index) => {
+            const from = layout.positions.get(edge.from);
+            const to = layout.positions.get(edge.to);
+            if (!from || !to) return null;
+            const x2 = to.x - 7;
+            const y2 = to.y + FLOW_CARD_H / 2;
+            const done = (byId.get(edge.from) || {}).status === 'accepted';
+            return h(
+              'g',
+              { key: index, className: done ? 'hive-flowEdge is-done' : 'hive-flowEdge' },
+              h('path', {
+                d: flowEdgePath(from, to),
+                fill: 'none',
+                strokeWidth: '1.6',
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+              }),
+              h('path', {
+                d: 'M' + x2 + ' ' + y2 + ' l7 -3.4 v6.8 z',
+                stroke: 'none',
+              }),
+            );
+          }),
+        ),
+        tasks.map((task) => {
+          const position = layout.positions.get(task.id) || { x: FLOW_PAD, y: FLOW_PAD };
+          return h(
+            'div',
+            {
+              key: task.id,
+              className: 'hive-flowNode',
+              role: 'listitem',
+              style: { left: position.x + 'px', top: position.y + 'px', width: FLOW_CARD_W + 'px' },
+            },
+            h(FlowMiniCard, { task, snapshot, agentMap, onOpen }),
+            isBlocked(task)
+              ? h('span', { className: 'hive-flowBlocked' }, '等待 ' + blockingIds(task).join('、'))
+              : null,
+          );
+        }),
+      );
+
+      return h(
+        Fragment,
+        null,
+        h(
+          'section',
+          { className: 'hive-flowSection', 'aria-label': '任务流图' },
+          h(
+            'div',
+            { className: 'hive-flowSectionHead' },
+            h('div', null,
+              h('h2', { className: 'hive-flowSectionTitle' }, '任务流图'),
+              h('p', { className: 'hive-flowSectionDesc' }, '方块里的每个任务都通过依赖连线串成有向无环图；虚线框圈出同一条任务流。'),
+            ),
+            h('span', { className: 'hive-flowLegend', 'aria-hidden': 'true' },
+              h('span', { className: 'hive-flowLegendItem' }, h('i', { className: 'hive-flowLegendLine' }), '依赖关系'),
+              h('span', { className: 'hive-flowLegendItem' }, h('i', { className: 'hive-flowLegendDash' }), '任务流分组'),
+            ),
+          ),
+          tasks.length === 0
+            ? h(EmptyState, {
+                title: '还没有任务',
+                description: '先在共享任务板登记任务，或创建一条任务流把任务圈在一起。',
+              })
+            : h(
+                'div',
+                { className: 'hive-flowScroll' },
+                h(
+                  'div',
+                  { className: 'hive-flowStage', style: { width: layout.width + 'px', height: layout.height + 'px' } },
+                  layout.bandRects.map((band) => {
+                    const color = band.flowId === null ? '#9aa5a1' : (FLOW_COLOR_HEX[band.color] || FLOW_COLOR_HEX.emerald);
+                    return h(
+                      'div',
+                      {
+                        key: band.flowId,
+                        className: band.flowId === null ? 'hive-flowGroup hive-flowGroup--loose' : 'hive-flowGroup',
+                        style: {
+                          left: band.left + 'px',
+                          top: band.top + 'px',
+                          width: band.width + 'px',
+                          height: band.height + 'px',
+                          '--hive-flow-color': color,
+                        },
+                      },
+                      h('span', { className: 'hive-flowGroupLabel' }, band.name),
+                    );
+                  }),
+                  canvas,
+                ),
+              ),
+        ),
+        flows.length > 0
+          ? h(
+              'section',
+              { className: 'hive-flowList', 'aria-label': '任务流列表' },
+              h('h2', { className: 'hive-flowSectionTitle' }, '任务流'),
+              h(
+                'div',
+                { className: 'hive-flowCards' },
+                flows.map((flow) => {
+                  const members = flowTasks(flow.id);
+                  const accepted = members.filter((task) => task.status === 'accepted').length;
+                  const color = FLOW_COLOR_HEX[flow.color] || FLOW_COLOR_HEX.emerald;
+                  return h(
+                    'article',
+                    { key: flow.id, className: 'hive-flowCardItem' },
+                    h('span', { className: 'hive-flowColorBar', style: { background: color } }),
+                    h(
+                      'div',
+                      { className: 'hive-flowCardBody' },
+                      h(
+                        'div',
+                        { className: 'hive-flowCardHead' },
+                        h('h3', null, flow.name),
+                        flow.status === 'hive' ? h('span', { className: 'hive-flowHiveBadge' }, '蜂群中') : null,
+                      ),
+                      flow.description ? h('p', { className: 'hive-flowCardDesc' }, flow.description) : null,
+                      h('p', { className: 'hive-flowCardMeta' }, members.length + ' 个任务 · 已验收 ' + accepted + ' / ' + members.length),
+                    ),
+                    h(
+                      'div',
+                      { className: 'hive-flowCardActions' },
+                      h('button', { type: 'button', className: 'hive-btn hive-btn--primary hive-btn--sm', onClick: () => onSwarm(flow) }, '蜂群模式'),
+                      h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => onEdit(flow) }, '编辑'),
+                      h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => onCreate({ flowId: flow.id, dependsOn: [] }) }, '加任务'),
+                      h('button', { type: 'button', className: 'hive-btn hive-btn--sm hive-btn--dangerText', onClick: () => onDelete(flow) }, '删除'),
+                    ),
+                  );
+                }),
+              ),
+            )
+          : null,
+      );
+    }
+
+    function FlowEditDialog({ flow, call, onClose, notify }) {
+      const [form, setForm] = useState(() => ({
+        name: flow ? flow.name : '',
+        description: flow ? flow.description || '' : '',
+        color: flow ? flow.color || 'emerald' : 'emerald',
+      }));
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const requestIdRef = useRef(null);
+
+      function update(key, value) {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        setFieldErrors((previous) => {
+          if (!previous[key]) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const name = form.name.trim();
+        if (!name) {
+          setFieldErrors({ name: '请输入任务流名称。' });
+          setError('请检查标出的字段后再保存。');
+          return;
+        }
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const type = flow ? 'flow.update' : 'flow.create';
+        const payload = flow ? { id: flow.id, name, description: form.description.trim(), color: form.color } : { name, description: form.description.trim(), color: form.color };
+        const result = await call(type, payload, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '保存失败，请重试。');
+          if (result.fields) setFieldErrors(result.fields);
+          return;
+        }
+        notify(flow ? '任务流已更新。' : '已创建任务流。');
+        onClose();
+      }
+
+      return h(
+        Dialog,
+        {
+          title: flow ? '编辑任务流' : '新建任务流',
+          subtitle: '任务流用于把同一批任务圈在一起，并在任务流图中用虚线框分组。',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'submit', form: 'hive-flow-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : '保存'),
+          ),
+        },
+        h(
+          'form',
+          { id: 'hive-flow-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(FormError, { message: error }),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-flow-name' }, '任务流名称'),
+            h('input', {
+              id: 'hive-flow-name',
+              className: 'hive-input',
+              value: form.name,
+              maxLength: 60,
+              autoFocus: true,
+              placeholder: '例如：留存分析',
+              onChange: (event) => update('name', event.target.value),
+            }),
+            h(FieldError, { id: 'hive-flow-name-error', message: fieldErrors.name }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-flow-desc', optional: true }, '说明'),
+            h('textarea', {
+              id: 'hive-flow-desc',
+              className: 'hive-textarea',
+              rows: 3,
+              value: form.description,
+              placeholder: '这条任务流大致在做一件什么事。',
+              onChange: (event) => update('description', event.target.value),
+            }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, null, '颜色'),
+            h(
+              'div',
+              { className: 'hive-colorPick', role: 'group', 'aria-label': '任务流颜色' },
+              FLOW_COLORS.map((color) =>
+                h(
+                  'button',
+                  {
+                    key: color,
+                    type: 'button',
+                    className: form.color === color ? 'hive-colorDot is-on' : 'hive-colorDot',
+                    style: { '--hive-flow-color': FLOW_COLOR_HEX[color] },
+                    title: FLOW_COLOR_NAMES[color] || color,
+                    'aria-label': FLOW_COLOR_NAMES[color] || color,
+                    'aria-pressed': String(form.color === color),
+                    onClick: () => update('color', color),
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    function FlowSwarmDialog({ flow, snapshot, call, notify, onClose, startSession, getWorkspaceId, openSession }) {
+      const [prompt, setPrompt] = useState(() => buildFlowDispatchPrompt(flow, snapshot));
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const requestIdRef = useRef(null);
+      const members = (snapshot.tasks || []).filter((task) => task.flowId === flow.id);
+
+      async function confirm() {
+        if (busy) return;
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const result = await call('flow.confirm', { id: flow.id, prompt }, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '开启蜂群模式失败，请重试。');
+          return;
+        }
+        notify('已开启蜂群模式，任务流已派发给主对话。');
+        onClose();
+      }
+
+      function openFreshSession() {
+        if (typeof startSession !== 'function') {
+          notify('未连接到 DSH 会话，无法打开新会话。');
+          return;
+        }
+        try {
+          const workspaceId = typeof getWorkspaceId === 'function' ? getWorkspaceId() : undefined;
+          startSession(workspaceId, { prompt, whenDraftExists: 'replace' });
+          notify('已在新会话中填好任务流提示词。');
+          onClose();
+        } catch (caught) {
+          notify(caught && caught.message ? caught.message : '无法打开新会话。');
+        }
+      }
+
+      return h(
+        Dialog,
+        {
+          title: '用蜂群模式派发「' + flow.name + '」',
+          subtitle: '选择蜂群模式后，这份任务流会发到主对话，由主 Agent 登记任务并交由蜂群里的智能体认领。',
+          onClose,
+          wide: true,
+          footer: h(
+            Fragment,
+            null,
+            h('button', { type: 'button', className: 'hive-btn hive-btn--ghost', onClick: openFreshSession, disabled: busy }, '改在新会话中开启'),
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: confirm, disabled: busy }, busy ? '派发中…' : '开启蜂群模式并派发'),
+          ),
+        },
+        h(FormError, { message: error }),
+        h('p', { className: 'hive-formNote' }, '包含 ' + members.length + ' 个任务，主对话收到的提示词如下，可先按需要修改。'),
+        h(
+          'div',
+          { className: 'hive-field' },
+          h(FieldLabel, { htmlFor: 'hive-flow-prompt' }, '派发提示词'),
+          h('textarea', {
+            id: 'hive-flow-prompt',
+            className: 'hive-textarea',
+            rows: 12,
+            value: prompt,
+            onChange: (event) => setPrompt(event.target.value),
+          }),
+        ),
+      );
+    }
+
+    function buildFlowDispatchPrompt(flow, snapshot) {
+      const tasks = (snapshot.tasks || []).filter((task) => task.flowId === flow.id);
+      const lines = [
+        '请以蜂群模式处理这条任务流「' + flow.name + '」，把下面的任务登记到蜂群协作台，并交给蜂群里的智能体认领执行：',
+      ];
+      if (flow.description) lines.push('任务流说明：' + flow.description);
+      tasks.forEach((task, index) => {
+        const deps = (task.dependsOn || []).filter(Boolean);
+        const depText = deps.length ? '（依赖：' + deps.join('、') + '）' : '';
+        lines.push((index + 1) + '. ' + task.id + ' ' + task.title + depText + '——' + task.description);
+      });
+      lines.push('请按依赖顺序推进，任务验收后再开始后续任务。');
+      return lines.join('\n');
+    }
+
     // ------------------------------------------------------- board components
 
     function TaskCard({ task, snapshot, agentMap, onOpen }) {
@@ -3675,6 +4332,8 @@ window.__ModuleLoader__.load({
       const [expertFilter, setExpertFilter] = useState('全部');
       const [expertPicker, setExpertPicker] = useState('mine');
       const [dialog, setDialog] = useState(null);
+      const [flowSelect, setFlowSelect] = useState('');
+      const [flowQuery, setFlowQuery] = useState('');
       const [toast, setToast] = useState(null);
       const toastTimer = useRef(null);
       const dataRef = useRef(null);
@@ -3861,7 +4520,7 @@ window.__ModuleLoader__.load({
 
       const openTask = (id) => setDialog({ kind: 'task-detail', taskId: id });
 
-      const toolsRow = page >= 3
+      const toolsRow = page >= 4
         ? h(
             'div',
             { className: 'hive-tools' },
@@ -3872,14 +4531,53 @@ window.__ModuleLoader__.load({
               h('input', {
                 type: 'search',
                 className: 'hive-input hive-search',
-                placeholder: page === 5 ? '搜索知识库名称或描述' : page === 4 ? '搜索 MCP 名称或描述' : '搜索 Skill 名称或描述',
-                'aria-label': page === 5 ? '搜索知识库' : page === 4 ? '搜索 MCP' : '搜索 Skill',
+                placeholder: page === 6 ? '搜索知识库名称或描述' : page === 5 ? '搜索 MCP 名称或描述' : '搜索 Skill 名称或描述',
+                'aria-label': page === 6 ? '搜索知识库' : page === 5 ? '搜索 MCP' : '搜索 Skill',
                 value: query,
                 onChange: (event) => setQuery(event.target.value),
               }),
             ),
           )
         : page === 1
+        ? h(
+            'div',
+            { className: 'hive-tools' },
+            h(
+              'label',
+              { className: 'hive-fieldInline' },
+              h('span', { className: 'hive-fieldInlineLabel' }, '任务流'),
+              h(
+                'select',
+                {
+                  className: 'hive-select',
+                  'aria-label': '按任务流筛选',
+                  value: flowSelect,
+                  onChange: (event) => setFlowSelect(event.target.value),
+                },
+                h('option', { value: '' }, '全部任务流'),
+                (data.flows || []).map((flow) => h('option', { key: flow.id, value: flow.id }, flow.name)),
+              ),
+            ),
+            h(
+              'label',
+              { className: 'hive-fieldInline' },
+              h('span', { className: 'hive-fieldInlineLabel' }, '搜索'),
+              h(
+                'span',
+                { className: 'hive-searchWrap' },
+                h(SearchIcon),
+                h('input', {
+                  type: 'search',
+                  className: 'hive-input hive-search',
+                  placeholder: '搜索任务名称或编号',
+                  'aria-label': '搜索任务名称或编号',
+                  value: flowQuery,
+                  onChange: (event) => setFlowQuery(event.target.value),
+                }),
+              ),
+            ),
+          )
+        : page === 3
         ? h(
             'div',
             { className: 'hive-tools' },
@@ -3997,6 +4695,22 @@ window.__ModuleLoader__.load({
           boardArea = h(BoardView, { tasks: filtered, snapshot: data, agentMap, onOpen: openTask });
         }
       } else if (page === 1) {
+        boardArea = h(FlowPanel, {
+          snapshot: data,
+          agentMap,
+          onOpen: openTask,
+          flowSelect,
+          flowQuery,
+          onCreate: (defaults) => setDialog({ kind: 'task-create', defaults }),
+          onEdit: (flow) => setDialog({ kind: 'flow-edit', flow }),
+          onDelete: async (flow) => {
+            const result = await call('flow.delete', { id: flow.id }, uid());
+            if (!result.ok) notify(result.error || '删除失败。');
+            else notify(`已删除任务流「${flow.name}」，其中的任务保留但不归属任务流。`);
+          },
+          onSwarm: (flow) => setDialog({ kind: 'flow-swarm', flow }),
+        });
+      } else if (page === 3) {
         boardArea = h(ExpertCenter, {
           snapshot: data,
           tasks,
@@ -4013,11 +4727,11 @@ window.__ModuleLoader__.load({
           onFilter: (value) => setExpertFilter(value),
           picker: expertPicker,
         });
-      } else if (page === 3) {
-        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify, startSession, getWorkspaceId });
       } else if (page === 4) {
-        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify, startSession, getWorkspaceId });
+        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify, startSession, getWorkspaceId });
       } else if (page === 5) {
+        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify, startSession, getWorkspaceId });
+      } else if (page === 6) {
         boardArea = h(KnowledgeCenter, { snapshot: data, query, call, notify });
       } else if (filtered.length === 0) {
         const hasAnyClaims = tasks.some((task) => task.status !== 'pending');
@@ -4049,7 +4763,14 @@ window.__ModuleLoader__.load({
       } else if (page === 1) {
         pageAction = h(
           'button',
-          { type: 'button', className: 'hive-btn hive-btn--primary hive-page-action', onClick: () => setDialog({ kind: 'agent-edit' }) },
+          { type: 'button', className: 'hive-btn hive-btn--primary hive-pageAction', onClick: () => setDialog({ kind: 'flow-edit' }) },
+          h(PlusIcon),
+          '新建任务流',
+        );
+      } else if (page === 3) {
+        pageAction = h(
+          'button',
+          { type: 'button', className: 'hive-btn hive-btn--primary hive-pageAction', onClick: () => setDialog({ kind: 'agent-edit' }) },
           h(PlusIcon),
           '创建 Agent',
         );
@@ -4101,6 +4822,20 @@ window.__ModuleLoader__.load({
           notify,
           openSession,
           onClose: () => setDialog(null),
+        });
+      } else if (dialog?.kind === 'flow-edit') {
+        const editing = dialog.flow || null;
+        dialogNode = h(FlowEditDialog, { flow: editing, call, notify, onClose: () => setDialog(null) });
+      } else if (dialog?.kind === 'flow-swarm') {
+        dialogNode = h(FlowSwarmDialog, {
+          flow: dialog.flow,
+          snapshot: data,
+          call,
+          notify,
+          onClose: () => setDialog(null),
+          startSession,
+          getWorkspaceId,
+          openSession,
         });
       } else if (dialog?.kind === 'reset') {
         dialogNode = h(ResetDialog, { call, notify, onClose: () => setDialog(null) });
@@ -4183,11 +4918,19 @@ window.__ModuleLoader__.load({
               ? h(
                   'p',
                   { className: 'hive-sub' },
+                  `共 ${(data.flows || []).length} 条任务流`,
+                  h('span', { className: 'hive-subSep' }, '/'),
+                  '任务之间的先后依赖构成有向无环图',
+                )
+              : page === 3
+              ? h(
+                  'p',
+                  { className: 'hive-sub' },
                   `共 ${activeAgents.length} 个 Agent`,
                   h('span', { className: 'hive-subSep' }, '/'),
                   '名称、描述、Skills 与 MCPs、知识库和系统提示词',
                 )
-              : page === 3
+              : page === 4
                 ? h(
                     'p',
                     { className: 'hive-sub' },
@@ -4195,7 +4938,7 @@ window.__ModuleLoader__.load({
                     h('span', { className: 'hive-subSep' }, '/'),
                     '管理所有 Agent 可用的技能',
                   )
-                : page === 4
+                : page === 5
                   ? h(
                       'p',
                       { className: 'hive-sub' },
@@ -4203,7 +4946,7 @@ window.__ModuleLoader__.load({
                       h('span', { className: 'hive-subSep' }, '/'),
                       '管理所有 Agent 可用的外部服务',
                     )
-                  : page === 5
+                  : page === 6
                     ? h(
                         'p',
                         { className: 'hive-sub' },
@@ -4217,7 +4960,7 @@ window.__ModuleLoader__.load({
                   snapshot: data,
                   statusFilter,
                   onStatus: (value) => setStatusFilter((current) => (current === value ? '' : value)),
-                  onAgents: () => goPage(1),
+                  onAgents: () => goPage(3),
                 })
               : null,
             toolsRow,
@@ -4438,6 +5181,65 @@ window.__ModuleLoader__.load({
     .hive-claimHint { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 9%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 600; }
     .hive-lostPill { display: inline-flex; padding: 1px 6px; border-radius: 5px; background: color-mix(in srgb, var(--hive-warn) 15%, transparent); color: var(--hive-warn); font-weight: 600; font-size: 11px; }
     .hive-cardTime { margin-left: auto; color: var(--hive-muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+    /* task flow board */
+    .hive-flowSection { margin-bottom: 22px; }
+    .hive-flowSectionHead { display: flex; align-items: flex-end; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 12px; }
+    .hive-flowSectionTitle { font-size: 15px; font-weight: 650; }
+    .hive-flowSectionDesc { margin-top: 4px; color: var(--hive-muted); font-size: 12.5px; }
+    .hive-flowLegend { display: inline-flex; align-items: center; gap: 14px; color: var(--hive-muted); font-size: 12px; white-space: nowrap; }
+    .hive-flowLegendItem { display: inline-flex; align-items: center; gap: 6px; }
+    .hive-flowLegendLine { width: 22px; height: 0; border-top: 2px solid var(--hive-ink-lit); opacity: .7; }
+    .hive-flowLegendDash { width: 22px; height: 12px; border: 1.5px dashed var(--hive-ink-lit); border-radius: 4px; opacity: .7; }
+    .hive-flowScroll { overflow: auto; border: 1px solid var(--hive-line); border-radius: 14px; background: var(--hive-surface); }
+    .hive-flowStage { position: relative; min-width: 100%; background-image: radial-gradient(color-mix(in srgb, var(--hive-muted) 22%, transparent) 1px, transparent 1px); background-size: 22px 22px; }
+    .hive-flowGroup { position: absolute; border: 1.5px dashed color-mix(in srgb, var(--hive-flow-color, #238763) 70%, transparent); border-radius: 14px; background: color-mix(in srgb, var(--hive-flow-color, #238763) 5%, transparent); pointer-events: none; }
+    .hive-flowGroupLabel { position: absolute; top: -11px; left: 14px; padding: 1px 9px; border-radius: 999px; background: var(--hive-surface); border: 1px solid color-mix(in srgb, var(--hive-flow-color, #238763) 55%, transparent); color: color-mix(in srgb, var(--hive-flow-color, #238763) 82%, var(--hive-text)); font-size: 11.5px; font-weight: 650; line-height: 1.6; white-space: nowrap; }
+    .hive-flowCanvas { position: relative; width: 100%; height: 100%; }
+    .hive-flowEdges { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; }
+    .hive-flowEdge path { stroke: color-mix(in srgb, var(--hive-muted) 55%, transparent); }
+    .hive-flowEdge g > path:last-child { fill: color-mix(in srgb, var(--hive-muted) 55%, transparent); }
+    .hive-flowEdge.is-done path { stroke: var(--hive-ink-lit); }
+    .hive-flowEdge.is-done path:last-child { fill: var(--hive-ink-lit); }
+    .hive-flowNode { position: absolute; }
+    .hive-flowCard {
+      position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; height: 74px; padding: 9px 12px; border: 1px solid var(--hive-line);
+      border-left: 3px solid var(--hive-flow-status, #8a9591); border-radius: 11px; background: var(--hive-surface); text-align: left; cursor: pointer;
+      box-shadow: 0 1px 2px rgba(20, 40, 35, .05); transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease;
+    }
+    .hive-flowCard:hover { transform: translateY(-1px); box-shadow: 0 7px 16px -8px rgba(20, 50, 40, .35); }
+    .hive-flowCard--pending { --hive-flow-status: #8a9591; }
+    .hive-flowCard--working { --hive-flow-status: #5476c8; }
+    .hive-flowCard--review { --hive-flow-status: #c28c35; }
+    .hive-flowCard--accepted { --hive-flow-status: #238763; }
+    .hive-flowCardTop { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; line-height: 1.3; }
+    .hive-flowCardId { font-family: Consolas, "SFMono-Regular", monospace; color: var(--hive-muted); }
+    .hive-flowCardStatus { padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--hive-flow-status, #8a9591) 14%, transparent); color: var(--hive-flow-status, #8a9591); font-size: 10.5px; font-weight: 650; }
+    .hive-flowCardTitle { display: block; font-size: 12.8px; font-weight: 650; line-height: 1.35; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .hive-flowCardFoot { display: flex; align-items: center; gap: 6px; font-size: 11px; line-height: 1.3; color: var(--hive-muted); }
+    .hive-flowCardAgent--none { opacity: .75; }
+    .hive-flowCardLost { padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--hive-warn) 15%, transparent); color: var(--hive-warn); }
+    .hive-flowBlocked { position: absolute; left: 0; bottom: -19px; padding: 0 6px; border-radius: 5px; background: color-mix(in srgb, var(--hive-warn) 14%, transparent); color: var(--hive-warn); font-size: 10px; line-height: 1.6; white-space: nowrap; }
+    .hive-flowList { margin-top: 4px; }
+    .hive-flowCards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 12px; }
+    .hive-flowCardItem { display: flex; gap: 12px; min-width: 0; padding: 14px 16px; border: 1px solid var(--hive-line); border-radius: 13px; background: var(--hive-surface); }
+    .hive-flowColorBar { flex: none; width: 4px; border-radius: 4px; }
+    .hive-flowCardBody { flex: 1; min-width: 0; }
+    .hive-flowCardHead { display: flex; align-items: center; gap: 8px; }
+    .hive-flowCardHead h3 { font-size: 14.5px; font-weight: 650; overflow-wrap: anywhere; }
+    .hive-flowHiveBadge { padding: 0 7px; border-radius: 6px; background: color-mix(in srgb, var(--hive-ink) 12%, transparent); color: var(--hive-ink-lit); font-size: 10.5px; font-weight: 650; line-height: 1.7; white-space: nowrap; }
+    .hive-flowCardDesc { margin-top: 4px; color: var(--hive-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+    .hive-flowCardMeta { margin-top: 6px; color: var(--hive-muted); font-size: 11.5px; }
+    .hive-flowCardActions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .hive-colorPick { display: flex; gap: 8px; }
+    .hive-colorDot { width: 26px; height: 26px; border: 2px solid transparent; border-radius: 50%; background: var(--hive-flow-color, #238763); cursor: pointer; box-shadow: inset 0 0 0 2px var(--hive-surface); }
+    .hive-colorDot.is-on { border-color: var(--hive-text); }
+    .hive-depPick { display: flex; flex-wrap: wrap; gap: 6px; max-height: 140px; overflow: auto; padding: 2px; }
+    .hive-depOption { display: inline-flex; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--hive-line); border-radius: 8px; background: var(--hive-surface); font-size: 12px; cursor: pointer; }
+    .hive-depOption input { accent-color: var(--hive-ink); }
+    .hive-fieldHint { color: var(--hive-muted); font-size: 12px; }
+    .hive-fieldInline { display: inline-flex; align-items: center; gap: 7px; }
+    .hive-fieldInlineLabel { color: var(--hive-muted); font-size: 12.5px; white-space: nowrap; }
 
     /* table */
     .hive-tableWrap { overflow: auto; border: 1px solid var(--hive-line); border-radius: 12px; background: var(--hive-surface); }
@@ -4808,6 +5610,6 @@ window.__ModuleLoader__.load({
       }, HivePanel));
     }
 
-    return { inject: ['slots'], apply };
+    return { inject: ['slots'], apply, __test: { computeFlowLayout, FlowPanel, FlowMiniCard, buildFlowDispatchPrompt, FlowEditDialog, FlowSwarmDialog } };
   },
 });

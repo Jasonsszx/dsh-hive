@@ -7,6 +7,7 @@
 ## 有什么
 
 - **共享任务板**：看板与列表双视图；按编号/标题搜索、按认领专家和状态筛选。列内计数随筛选变化，顶部进度始终是工作区全量。
+- **任务流面板**：用有向无环图展示任务之间的依赖关系，同一任务流的任务用虚线框圈在一起，可并存与交叉；支持新建/编辑/删除任务流、按任务流筛选、给任务流加任务。任务的「前置依赖」在登记任务时可多选，未完成前该任务不可被认领（`canClaim=false`，认领接口返回 `CONFLICT`）；依赖成环或引用不存在的任务会被拒绝。任务流列表里的「蜂群模式」会把该任务流派发给主对话：在动作路由中打开 DSH 的 Agent Teams 模式（`agentTeams.setEnabled`）并把任务流提示词队列发送到该会话。
 - **任务生命周期**：登记 → 待认领 → 执行中 → 待验收 → 已验收。支持模拟专家认领、追加执行记录、提交成果、退回修改、验收通过、刷新心跳，以及管理员填写原因后释放执行中任务。
 - **Agent 中心**（参考 WorkBuddy 的「专家」设计）：每个 Agent 可配置：
   - 基本信息：名称、职称/角色、分类、标签、**什么时候唤起这个 Agent**、**这个 Agent 可以做什么**
@@ -26,10 +27,11 @@
 
 安装并启用后，在 DSH 左侧栏点 **蜂群协作台**（多边形蜂巢图标，面板 id 为 `hive`）。首次打开会读到 11 项示例任务和 5 位示例专家。
 
-- 看板顶部「登记任务」：新增任务。
+- 看板顶部「登记任务」：新增任务（可选择所属任务流和前置依赖）。
+- 任务流面板右上角「新建任务流」：创建任务流；任务流卡片上可「蜂群模式」「编辑」「加任务」「删除」。
 - Agent 中心右上角「创建 Agent」：配置成员；「预置模板」：从模板复制一份自己的 Agent。
 - Agent 卡片：点击查看详情，「编辑」进入配置；「已认领 · 未验收 →」进入认领清单。
-- 在看板或认领清单点击任意任务：打开任务详情。
+- 在看板、任务流面板或认领清单点击任意任务：打开任务详情。
 - 「重置演示」：用示例数据覆盖当前工作区（有二次确认）。
 
 任务详情里，「模拟 Agent 自主认领」下拉框用于选择执行身份；这是原型的本地演示方式。
@@ -81,7 +83,7 @@
 | `GET /__dsh-hive/session?id=...` | 子智能体会话的展示用对话 |
 | `POST /__dsh-hive/action` | 任务/专家生命周期写操作 |
 
-写操作类型：`task.create`、`task.claim`、`task.append`、`task.submit`、`task.accept`、`task.return`、`task.release`、`task.heartbeat`、`task.linkSession`、`task.unlinkSession`、`agent.create`、`agent.update`、`agent.pin`、`agent.delete`、`demo.reset`。
+写操作类型：`task.create`、`task.claim`、`task.append`、`task.submit`、`task.accept`、`task.return`、`task.release`、`task.heartbeat`、`task.linkSession`、`task.unlinkSession`、`flow.create`、`flow.update`、`flow.delete`、`flow.confirm`、`agent.create`、`agent.update`、`agent.pin`、`agent.delete`、`demo.reset`。`task.create` 可带 `flowId` 与 `dependsOn`（任务编号数组）；`flow.confirm` 可带 `sessionId` 与 `prompt`，由路由层开启 Agent Teams 模式并派发提示词。
 
 ## 这一版的边界
 
@@ -102,18 +104,18 @@
 - 专家档案与 DSH 运行时的 Agent Preset / WorkBuddy 的 `expert.yaml` 尚未互通，目前只保存在 `workspace.json`。
 - 预置模板目前固定 6 位，保存在 `lib/store.js` 的 `BUILTIN_EXPERTS`；「用此模板创建」会按模板字段复制成自己的 Agent。
 - 创建/编辑 Agent 不会真的启动一个子智能体；真正的子智能体仍需在 DSH 对话里用 subagent 工具派发。
+- 任务流的「蜂群模式」按钮调用 DSH 的 `agentTeams.setEnabled` 开启当前主会话的 Agent Teams 模式，并通过 `sessionController.prompt` 把任务流提示词以队列方式发到该会话；主会话中任务登记到共享任务板后，仍需在 DSH 里由主 Agent 通过 `team_task_create` 等工具派发任务给蜂群成员。
 - 本插件不调用任何外网服务，也不做账号与权限体系。
 
 ## 开发
 
 ```sh
-node --test test/store.test.mjs test/routes.test.mjs test/sessions.test.mjs
+node --test test/store.test.mjs test/routes.test.mjs test/sessions.test.mjs test/flow.test.mjs
 node --check index.js
 node --check lib/store.js
 node --check lib/routes.js
 node --check client.js
 ```
-
 需要 Node.js >= 22.19。若测试运行器在当前环境无法 spawn 子进程（例如受限沙箱），可用：
 
 ```sh

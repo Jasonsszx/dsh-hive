@@ -252,3 +252,91 @@ test('agent detail route returns expert profile, usage stats and audit events', 
     fs.rmSync(t.dir, { recursive: true, force: true });
   }
 });
+
+test('flow actions and flow.confirm go through the HTTP action route, enabling DSH team mode', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-hive-flow-routes-'));
+  const store = new HiveStore({ dataDir: dir, now: () => new Date('2026-12-22T08:00:00.000Z') });
+  const routes = new Map();
+  const webServer = {
+    register(route) {
+      routes.set(route.path, route);
+      return () => routes.delete(route.path);
+    },
+  };
+  const calls = { setEnabled: 0, prompts: 0 };
+  const fakeAgent = { id: 'main-1', session: { header: { id: 'main-1' } } };
+  const webCtx = {
+    get(name) {
+      if (name === 'webServer') return webServer;
+      if (name === 'agentTeams') {
+        return {
+          async setEnabled(agent, enabled) {
+            calls.setEnabled += 1;
+            assert.equal(agent, fakeAgent);
+            assert.equal(enabled, true);
+          },
+        };
+      }
+      if (name === 'agents') return { get: (id) => (id === 'main-1' ? fakeAgent : undefined) };
+      if (name === 'sessions') return { async flush() {} };
+      if (name === 'sessionController') {
+        return {
+          async prompt(request) {
+            calls.prompts += 1;
+            assert.equal(request.sessionId, 'main-1');
+            assert.equal(request.content[0].type, 'text');
+            assert.ok(request.content[0].text.includes('任务流'));
+            return { accepted: true };
+          },
+        };
+      }
+      return undefined;
+    },
+    logger: { warn() {} },
+  };
+  const dispose = registerHiveRoutes(webCtx, store);
+  const actionRoute = routes.get('/__dsh-hive/action');
+  const server = http.createServer((request, response) => {
+    actionRoute.handler(request, response).catch((error) => {
+      response.writeHead(500, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: String(error) }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}/__dsh-hive/action`;
+  const post = (body) =>
+    fetch(base, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dsh-hive-request': '1', 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify(body),
+    });
+  try {
+    const created = await post({ type: 'flow.create', payload: { name: 'HTTP 流', color: 'sky' }, requestId: 'flow-route-1' });
+    assert.equal(created.status, 200);
+    const flow = (await created.json()).value.flow;
+    assert.equal(flow.name, 'HTTP 流');
+
+    const confirm = await post({
+      type: 'flow.confirm',
+      payload: { id: flow.id, prompt: '请用蜂群模式处理这条任务流', sessionId: 'main-1' },
+      requestId: 'flow-route-2',
+    });
+    assert.equal(confirm.status, 200);
+    const confirmed = await confirm.json();
+    assert.equal(confirmed.value.flow.status, 'hive');
+    assert.equal(calls.setEnabled, 1);
+    assert.equal(calls.prompts, 1);
+
+    const missingSession = await post({
+      type: 'flow.confirm',
+      payload: { id: flow.id, prompt: 'x', sessionId: 'nope' },
+      requestId: 'flow-route-3',
+    });
+    assert.equal(missingSession.status, 409);
+    assert.equal((await missingSession.json()).code, 'SESSION_UNAVAILABLE');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
