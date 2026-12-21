@@ -447,8 +447,6 @@ test('expert catalogs, categories and demo agents expose the workbuddy-style fie
     assert.ok(snap.catalogs.builtinExperts.every((expert) => expert.identity && expert.methodology));
     const atlas = snap.agents.find((agent) => agent.id === 'agt_atlas');
     assert.equal(atlas.category, '数据分析');
-    assert.equal(atlas.avatarEmoji, '📊');
-    assert.equal(atlas.pinned, true);
     assert.deepEqual(atlas.tags, ['指标', 'SQL']);
     assert.ok(atlas.description.length > 0);
     assert.ok(atlas.identity.length > 0);
@@ -458,7 +456,7 @@ test('expert catalogs, categories and demo agents expose the workbuddy-style fie
   }
 });
 
-test('agent.create accepts expert profile fields, tags and avatar and records an audit event', () => {
+test('agent.create accepts expert profile fields and tags and records an audit event', () => {
   const t = setup();
   try {
     const created = t.store.applyAction('agent.create', {
@@ -471,8 +469,6 @@ test('agent.create accepts expert profile fields, tags and avatar and records an
       methodology: ' 先复述意图，再列问题清单。 ',
       prompt: '你是代码评审官。',
       tags: '评审, 质量、 评审',
-      avatarEmoji: '🔍',
-      avatarColor: '#3c6e9c',
       skills: ['test-planning'],
       tools: ['read-file'],
       mcps: ['github'],
@@ -482,62 +478,14 @@ test('agent.create accepts expert profile fields, tags and avatar and records an
     assert.equal(agent.role, '后端工程师 · 代码评审');
     assert.equal(agent.category, '质量测试');
     assert.deepEqual(agent.tags, ['评审', '质量']);
-    assert.equal(agent.avatarEmoji, '🔍');
-    assert.equal(agent.avatarColor, '#3c6e9c');
     assert.equal(agent.identity, '有 10 年经验的后端工程师。');
     assert.equal(agent.domain, '擅长代码评审；不做发布。');
     assert.equal(agent.methodology, '先复述意图，再列问题清单。');
     assert.equal(agent.source, 'custom');
-    assert.equal(agent.pinned, false);
     const events = t.store.getAgentDetail(agent.id).events;
     assert.equal(events.length, 1);
     assert.equal(events[0].kind, 'agent.created');
     assert.equal(events[0].meta.agentId, agent.id);
-  } finally {
-    t.close();
-  }
-});
-
-test('agent.create rejects an unknown avatar emoji/colour by falling back and validates field lengths', () => {
-  const t = setup();
-  try {
-    const created = t.store.applyAction('agent.create', {
-      name: '边界专家', role: '角色', prompt: '提示词',
-      avatarEmoji: 'not-an-emoji', avatarColor: '#000000',
-      description: 'x'.repeat(601),
-    });
-    // description too long is rejected, so expect VALIDATION first
-    assert.fail('should have thrown');
-  } catch (error) {
-    assert.equal(error.code, 'VALIDATION');
-    assert.ok(error.fields.description);
-  }
-  try {
-    const created = t.store.applyAction('agent.create', {
-      name: '边界专家', role: '角色', prompt: '提示词',
-      avatarEmoji: 'not-an-emoji', avatarColor: '#000000',
-    });
-    assert.equal(created.agent.avatarEmoji, '🦉');
-    assert.equal(created.agent.avatarColor, '#2f7d62');
-    assert.equal(created.agent.category, '通用');
-  } finally {
-    t.close();
-  }
-});
-
-test('agent.pin toggles pinned without bumping the config version', () => {
-  const t = setup();
-  try {
-    const atlas = t.store.snapshot().agents.find((agent) => agent.id === 'agt_atlas');
-    const unpinned = t.store.applyAction('agent.pin', { id: atlas.id, expectedVersion: atlas.version, pinned: false }, 'pin-1').agent;
-    assert.equal(unpinned.pinned, false);
-    assert.equal(unpinned.version, atlas.version);
-    const toggled = t.store.applyAction('agent.pin', { id: atlas.id, expectedVersion: atlas.version }, 'pin-2').agent;
-    assert.equal(toggled.pinned, true);
-    throwsHive(
-      () => t.store.applyAction('agent.pin', { id: atlas.id, expectedVersion: atlas.version - 1, pinned: true }),
-      'CONFLICT',
-    );
   } finally {
     t.close();
   }
@@ -551,7 +499,7 @@ test('agent detail lists events, task stats and keeps audit events through edits
       id: atlas.id, expectedVersion: atlas.version,
       name: atlas.name, role: atlas.role, prompt: atlas.prompt,
       description: '更新后的介绍', identity: atlas.identity, domain: atlas.domain, methodology: atlas.methodology,
-      category: atlas.category, tags: atlas.tags, avatarEmoji: atlas.avatarEmoji, avatarColor: atlas.avatarColor,
+      category: atlas.category, tags: atlas.tags,
       skills: atlas.skills, tools: atlas.tools, mcps: atlas.mcps,
     }, 'update-1');
     const detail = t.store.getAgentDetail(atlas.id);
@@ -589,9 +537,7 @@ test('legacy workspace agents are normalised on load', () => {
     const store = new HiveStore({ dataDir: dir, now: () => new Date('2026-12-21T08:00:00.000Z') });
     const agent = store.snapshot().agents[0];
     assert.equal(agent.category, '数据分析');
-    assert.equal(agent.avatarEmoji, '📊');
     assert.equal(agent.source, 'custom');
-    assert.equal(agent.pinned, false);
     assert.deepEqual(agent.tags, []);
     assert.equal(agent.description, '');
     assert.equal(agent.version, 2);

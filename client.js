@@ -552,35 +552,6 @@ window.__ModuleLoader__.load({
 
 ﻿    // ------------------------------------------------------------ expert editor
 
-    function initialsOf(name) {
-      const text = String(name || '').trim();
-      if (!text) return 'A';
-      return text.slice(0, 2).toUpperCase();
-    }
-
-    /** 统一头像：有 emoji 显示 emoji，否则显示名称首字母。 */
-    function Avatar({ emoji, color = '#1b614b', size = 46, small = false, name = '' }) {
-      const glyph = emoji && String(emoji).trim() ? String(emoji).trim() : initialsOf(name);
-      return h(
-        'span',
-        {
-          className: small ? 'hive-avatar hive-avatar--sm' : 'hive-avatar',
-          style: {
-            width: `${size}px`,
-            height: `${size}px`,
-            borderRadius: `${Math.round(size * 0.3)}px`,
-            background: `color-mix(in srgb, ${color} 16%, var(--hive-surface))`,
-            borderColor: `color-mix(in srgb, ${color} 34%, var(--hive-line))`,
-            fontSize: `${Math.round(size * (glyph.length > 1 ? 0.34 : 0.5))}px`,
-            lineHeight: `${size}px`,
-            color,
-          },
-          'aria-hidden': 'true',
-        },
-        glyph,
-      );
-    }
-
     const EXPERT_FORM_EMPTY = {
       name: '',
       role: '',
@@ -595,8 +566,6 @@ window.__ModuleLoader__.load({
       knowledgeItems: '',
       prompt: '',
       tags: '',
-      emoji: '📊',
-      color: '#1b614b',
       skills: [],
       tools: [],
       mcps: [],
@@ -656,8 +625,6 @@ window.__ModuleLoader__.load({
           knowledgeItems: Array.isArray(seed.knowledgeItems) ? seed.knowledgeItems.join('\n') : '',
           prompt: seed.prompt || '',
           tags: Array.isArray(seed.tags) ? seed.tags.join('、') : '',
-          emoji: seed.avatarEmoji || '📊',
-          color: seed.avatarColor || '#1b614b',
           skills: [...(seed.skills || [])],
           tools: [...(seed.tools || [])],
           mcps: [...(seed.mcps || [])],
@@ -747,8 +714,6 @@ window.__ModuleLoader__.load({
           knowledgeItems: splitKnowledge(form.knowledgeItems),
           prompt,
           tags: splitTags(form.tags),
-          avatarEmoji: form.emoji,
-          avatarColor: form.color,
           skills: form.skills,
           tools: form.tools,
           mcps: form.mcps,
@@ -880,48 +845,6 @@ window.__ModuleLoader__.load({
               onChange: (event) => update('role', event.target.value),
             }),
             h(FieldError, { id: 'hive-agent-role-error', message: fieldErrors.role }),
-          ),
-        ),
-        h(
-          'div',
-          { className: 'hive-avatarRow' },
-          h(Avatar, { emoji: form.emoji, color: form.color, size: 52, name: form.name }),
-          h(
-            'div',
-            { className: 'hive-avatarPicks' },
-            h(
-              'div',
-              { className: 'hive-emojiRow', role: 'group', 'aria-label': '选择头像图标' },
-              ['', ...(catalogs.avatarEmojis || ['📊'])].map((emoji) =>
-                h(
-                  'button',
-                  {
-                    key: emoji || 'none',
-                    type: 'button',
-                    title: emoji ? '使用图标' : '不设图标，显示名称首字母',
-                    className: (form.emoji || '') === emoji ? 'hive-emoji is-on' : 'hive-emoji',
-                    'aria-pressed': String((form.emoji || '') === emoji),
-                    onClick: () => update('emoji', emoji),
-                  },
-                  emoji || 'A',
-                ),
-              ),
-            ),
-            h(
-              'div',
-              { className: 'hive-colorRow', role: 'group', 'aria-label': '选择头像底色' },
-              (catalogs.avatarColors || ['#1b614b']).map((color) =>
-                h('button', {
-                  key: color,
-                  type: 'button',
-                  className: form.color === color ? 'hive-color is-on' : 'hive-color',
-                  style: { background: color },
-                  'aria-label': `头像底色 ${color}`,
-                  'aria-pressed': String(form.color === color),
-                  onClick: () => update('color', color),
-                }),
-              ),
-            ),
           ),
         ),
         h(
@@ -1225,7 +1148,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ExpertCard({ agent, tasks, snapshot, onEdit, onView, onClaims, onPin }) {
+    function ExpertCard({ agent, tasks, snapshot, onEdit, onView, onClaims }) {
       const catalogs = snapshot.catalogs || {};
       const owned = tasks.filter((task) => task.claimedBy === agent.id);
       const unaccepted = owned.filter((task) => task.status === 'working' || task.status === 'review').length;
@@ -1234,7 +1157,7 @@ window.__ModuleLoader__.load({
       return h(
         'article',
         {
-          className: agent.pinned ? 'hive-agent hive-agentCard is-pinned' : 'hive-agent hive-agentCard',
+          className: 'hive-agent hive-agentCard',
           onClick: () => onView(agent.id),
           role: 'button',
           tabIndex: 0,
@@ -1251,7 +1174,6 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'hive-agentHead' },
-            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 42, name: agent.name }),
             h(
               'div',
               { className: 'hive-agentHeadText' },
@@ -1262,24 +1184,6 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'hive-agentTopRight', onClick: (event) => event.stopPropagation() },
-            agent.pinned
-              ? h('span', { className: 'hive-pin', title: '已置顶' }, '置顶')
-              : null,
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'hive-iconbtn',
-                title: agent.pinned ? '取消置顶' : '置顶',
-                'aria-label': agent.pinned ? '取消置顶' : '置顶',
-                'aria-pressed': String(Boolean(agent.pinned)),
-                onClick: (event) => {
-                  event.stopPropagation();
-                  onPin(agent);
-                },
-              },
-              '★',
-            ),
             h('small', { className: 'hive-ver', title: `配置版本 v${agent.version}` }, `v${agent.version}`),
           ),
         ),
@@ -1413,7 +1317,7 @@ window.__ModuleLoader__.load({
         Dialog,
         {
           title: agent.name,
-          subtitle: `${agent.role} · ${agent.category || '通用'} · v${agent.version}${agent.pinned ? ' · 已置顶' : ''}`,
+          subtitle: `${agent.role} · ${agent.category || '通用'} · v${agent.version}`,
           onClose,
           wide: true,
           footer: h(
@@ -1435,7 +1339,6 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'hive-expertHead' },
-            h(Avatar, { emoji: agent.avatarEmoji, color: agent.avatarColor, size: 54, name: agent.name }),
             h(
               'div',
               { className: 'hive-expertHeadText' },
@@ -1533,7 +1436,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ExpertCenter({ snapshot, tasks, query = '', onCreate, onBrowseBuiltin, onEdit, onView, onPin, onClaims, filter, onFilter, picker }) {
+    function ExpertCenter({ snapshot, tasks, query = '', onCreate, onBrowseBuiltin, onEdit, onView, onClaims, filter, onFilter, picker }) {
       const catalogs = snapshot.catalogs || {};
       const allAgents = (snapshot.agents || []).filter((agent) => !agent.deleted);
       const needle = query.trim().toLowerCase();
@@ -1552,7 +1455,6 @@ window.__ModuleLoader__.load({
         const key = agent.category || '通用';
         counts.set(key, (counts.get(key) || 0) + 1);
       }
-      const pinnedCount = allAgents.filter((agent) => agent.pinned).length;
       const categoryTabs = ['全部', ...categories.filter((category) => counts.has(category) || category === '通用')];
 
       if (picker === 'center') {
@@ -1590,7 +1492,6 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { className: 'hive-builtinTop' },
-                  h(Avatar, { emoji: expert.avatarEmoji, color: expert.avatarColor, size: 44, name: expert.name }),
                   h(
                     'div',
                     { className: 'hive-agentHeadText' },
@@ -1682,7 +1583,6 @@ window.__ModuleLoader__.load({
                 'div',
                 { className: 'hive-expertStats' },
                 h('span', null, `共 ${allAgents.length} 个 Agent${needle ? `，匹配 ${agents.length}` : ''}`),
-                h('span', null, `置顶 ${pinnedCount}`),
                 h('span', null, `分类 ${categories.filter((category) => counts.has(category)).length} 个`),
               ),
               h(
@@ -1720,7 +1620,7 @@ window.__ModuleLoader__.load({
                     { className: 'hive-agents' },
                     agents
                       .filter((agent) => filter === '全部' || (agent.category || '通用') === filter)
-                      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || String(a.name).localeCompare(String(b.name), 'zh'))
+                      .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh'))
                       .map((agent) =>
                         h(ExpertCard, {
                           key: agent.id,
@@ -1730,7 +1630,6 @@ window.__ModuleLoader__.load({
                           onEdit,
                           onView,
                           onClaims,
-                          onPin,
                         }),
                       ),
                   ),
@@ -3017,22 +2916,6 @@ window.__ModuleLoader__.load({
         });
       }, [tasks, page, query, agentFilter, statusFilter]);
 
-      const pinAgent = useCallback(
-        async (agent) => {
-          const result = await call('agent.pin', {
-            id: agent.id,
-            expectedVersion: agent.version,
-            pinned: !agent.pinned,
-          });
-          if (!result.ok) {
-            notify(result.error || '置顶失败，请重试。');
-            return;
-          }
-          notify(result.value.agent.pinned ? `已置顶「${agent.name}」` : `已取消置顶「${agent.name}」`);
-        },
-        [call, notify],
-      );
-
       const goPage = useCallback((next, agentId = '') => {
         setPage(next);
         setAgentFilter(agentId ? String(agentId) : '');
@@ -3213,7 +3096,6 @@ window.__ModuleLoader__.load({
           },
           onEdit: (agentId) => setDialog({ kind: 'agent-edit', agentId }),
           onView: (agentId) => setDialog({ kind: 'agent-view', agentId }),
-          onPin: pinAgent,
           onClaims: (agentId) => goPage(2, agentId),
           filter: expertFilter,
           onFilter: (value) => setExpertFilter(value),
@@ -3666,18 +3548,13 @@ window.__ModuleLoader__.load({
     .hive-catTab:hover { border-color: color-mix(in srgb, var(--hive-ink) 40%, var(--hive-line)); color: var(--hive-text); background: color-mix(in srgb, var(--hive-ink) 4%, var(--hive-surface)); }
     .hive-catTab.is-on { background: var(--hive-ink); border-color: var(--hive-ink); color: #fff; font-weight: 650; box-shadow: 0 2px 8px color-mix(in srgb, var(--hive-ink) 30%, transparent); }
     .hive-catTab.is-on .hive-count { background: rgba(255,255,255,.22); color: #fff; }
-    .hive-avatar { display: inline-flex; align-items: center; justify-content: center; flex: none; text-align: center; border: 1px solid var(--hive-line); user-select: none; overflow: hidden; }
-    .hive-avatar--sm { border-radius: 9px !important; }
     .hive-agentHead { display: flex; align-items: center; gap: 11px; min-width: 0; }
     .hive-agentHeadText { min-width: 0; }
     .hive-agentTopRight { display: flex; align-items: center; gap: 7px; flex: none; }
-    .hive-iconbtn {
       display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
       border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--hive-muted);
       font-size: 13px; line-height: 1; cursor: pointer;
     }
-    .hive-iconbtn:hover { color: var(--hive-warn); background: color-mix(in srgb, var(--hive-warn) 10%, transparent); }
-    .hive-iconbtn[aria-pressed="true"] { color: var(--hive-warn); background: color-mix(in srgb, var(--hive-warn) 12%, transparent); }
     .hive-agentCard { cursor: pointer; transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease; }
     .hive-agentCard:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--hive-ink) 36%, var(--hive-line)); box-shadow: 0 10px 26px -14px rgba(16, 46, 34, .32); }
     .hive-agentCard:focus-visible { outline: 2px solid var(--hive-focus); outline-offset: 2px; }
@@ -3685,8 +3562,6 @@ window.__ModuleLoader__.load({
     .hive-catBadge { padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--hive-ink) 11%, transparent); color: var(--hive-ink-lit); font-size: 11.5px; font-weight: 650; }
     .hive-tag { padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--hive-text) 6%, transparent); color: var(--hive-muted); font-size: 11.5px; }
     .hive-srcBadge { padding: 2px 8px; border: 1px solid var(--hive-line); border-radius: 999px; color: var(--hive-muted); font-size: 11.5px; }
-    .hive-pin { padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--hive-warn) 16%, transparent); color: var(--hive-warn); font-size: 11.5px; font-weight: 650; }
-    .hive-agent.is-pinned { border-color: color-mix(in srgb, var(--hive-ink) 42%, var(--hive-line)); box-shadow: inset 3px 0 0 var(--hive-ink); }
     .hive-agentActions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; justify-content: flex-end; }
     .hive-agentFoot { flex-wrap: wrap; }
     .hive-builtinGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -3702,14 +3577,6 @@ window.__ModuleLoader__.load({
     .hive-tab { height: 36px; padding: 0 14px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--hive-muted); font-size: 13px; cursor: pointer; }
     .hive-tab:hover { color: var(--hive-text); }
     .hive-tab.is-on { color: var(--hive-ink-lit); border-bottom-color: var(--hive-ink); font-weight: 650; }
-    .hive-avatarRow { display: flex; align-items: center; gap: 16px; padding: 12px 14px; border: 1px solid var(--hive-line); border-radius: 12px; background: color-mix(in srgb, var(--hive-text) 2%, var(--hive-surface)); }
-    .hive-avatarPicks { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
-    .hive-emojiRow, .hive-colorRow { display: flex; flex-wrap: wrap; gap: 5px; }
-    .hive-emoji { width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 9px; background: transparent; font-size: 17px; line-height: 1; cursor: pointer; }
-    .hive-emoji:hover { background: color-mix(in srgb, var(--hive-text) 6%, transparent); }
-    .hive-emoji.is-on { border-color: var(--hive-ink); background: color-mix(in srgb, var(--hive-ink) 12%, transparent); }
-    .hive-color { width: 20px; height: 20px; padding: 0; border: 2px solid transparent; border-radius: 50%; cursor: pointer; }
-    .hive-color.is-on { border-color: var(--hive-text); box-shadow: 0 0 0 2px var(--hive-surface) inset; }
     .hive-expertDetail { display: flex; flex-direction: column; gap: 16px; }
     .hive-expertHead { display: flex; align-items: center; gap: 13px; }
     .hive-expertHeadText { min-width: 0; }
