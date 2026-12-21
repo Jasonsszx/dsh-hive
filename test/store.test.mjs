@@ -617,3 +617,42 @@ test('template.save 保存自定义系统提示词模板并可套用', () => {
     t.close();
   }
 });
+
+test('skill/mcp/knowledge 中心支持新增、编辑、删除并持久化', () => {
+  const t = setup();
+  try {
+    const sk = t.store.applyAction('skill.create', { name: '代码审查', description: '审查代码', version: '1.1' }, 'sk-1');
+    assert.equal(sk.item.name, '代码审查');
+    assert.ok(sk.item.id);
+    const mcp = t.store.applyAction('mcp.create', { name: 'Jira', description: '读取工单' }, 'mcp-1');
+    assert.equal(mcp.item.name, 'Jira');
+    const kb = t.store.applyAction('knowledge.create', { name: '产品规范', description: '规范', content: '文档内容' }, 'kb-1');
+    assert.equal(kb.item.name, '产品规范');
+    const snap = t.store.snapshot();
+    assert.ok(snap.catalogs.skills.some((entry) => entry.id === sk.item.id));
+    assert.ok(snap.catalogs.mcps.some((entry) => entry.id === mcp.item.id));
+    assert.equal(snap.catalogs.knowledge.length, 1);
+    // update
+    t.store.applyAction('skill.update', { id: sk.item.id, name: '代码审查2', description: '新描述', version: '2.0' });
+    assert.equal(t.store.snapshot().catalogs.skills.find((e) => e.id === sk.item.id).name, '代码审查2');
+    t.store.applyAction('knowledge.update', { id: kb.item.id, name: '产品规范2', description: '规范2', content: '新内容' });
+    assert.equal(t.store.snapshot().catalogs.knowledge[0].content, '新内容');
+    // persisted across restart
+    const reopened = new HiveStore({ dataDir: t.dir, now: () => new Date(t.clock.now) });
+    assert.ok(reopened.snapshot().catalogs.skills.some((e) => e.name === '代码审查2'));
+    assert.equal(reopened.snapshot().catalogs.knowledge.length, 1);
+    // delete
+    t.store.applyAction('skill.delete', { id: sk.item.id }, 'sk-d');
+    t.store.applyAction('mcp.delete', { id: mcp.item.id }, 'mcp-d');
+    t.store.applyAction('knowledge.delete', { id: kb.item.id }, 'kb-d');
+    const after = t.store.snapshot();
+    assert.ok(!after.catalogs.skills.some((e) => e.id === sk.item.id));
+    assert.ok(!after.catalogs.mcps.some((e) => e.id === mcp.item.id));
+    assert.equal(after.catalogs.knowledge.length, 0);
+    // validation
+    throwsHive(() => t.store.applyAction('skill.create', { name: '', description: '' }), 'VALIDATION');
+    throwsHive(() => t.store.applyAction('knowledge.delete', { id: 'missing' }), 'NOT_FOUND');
+  } finally {
+    t.close();
+  }
+});

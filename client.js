@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     const STATUS_COLOR = ['#8a9591', '#5476c8', '#c28c35', '#238763'];
     const PRIORITY_LABEL = { high: '高', medium: '中', low: '低' };
     const PRIORITY_COLOR = { high: '#d0664f', medium: '#b59453', low: '#81938b' };
-    const PAGE_TITLES = ['共享任务板', 'Agent 中心', '认领清单'];
+    const PAGE_TITLES = ['共享任务板', 'Agent 中心', '认领清单', 'Skill 中心', 'MCP 中心', '知识库'];
     const SNAPSHOT_URL = '/__dsh-hive/snapshot';
     const TASK_URL = '/__dsh-hive/task';
     const AGENT_URL = '/__dsh-hive/agent';
@@ -1145,6 +1145,448 @@ window.__ModuleLoader__.load({
         ),
       );
     }
+
+    // ------------------------------------------------------- resource centers
+
+    function CapabilityEntryDialog({ kind, item, snapshot, call, onClose, notify }) {
+      const isSkill = kind === 'skill';
+      const label = isSkill ? 'Skill' : 'MCP';
+      const [form, setForm] = useState(() => ({
+        id: item ? item.id : '',
+        name: item ? item.name : '',
+        version: item ? item.version || '1.0' : '1.0',
+        description: item ? item.description : '',
+      }));
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const requestIdRef = useRef(null);
+
+      function update(key, value) {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        setFieldErrors((previous) => {
+          if (!previous[key]) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const fields = {};
+        if (!form.name.trim()) fields.name = '请输入名称。';
+        if (!form.description.trim()) fields.description = '请输入描述。';
+        if (fields.name || fields.description) {
+          setFieldErrors(fields);
+          return;
+        }
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const type = item ? `${kind}.update` : `${kind}.create`;
+        const payload = {
+          name: form.name.trim(),
+          version: form.version.trim() || '1.0',
+          description: form.description.trim(),
+        };
+        if (item) payload.id = item.id;
+        else if (form.id.trim()) payload.id = form.id.trim();
+        const result = await call(type, payload, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '保存失败，请重试。');
+          if (result.fields) setFieldErrors(result.fields);
+          return;
+        }
+        notify(item ? `已更新 ${label}「${form.name.trim()}」` : `已新增 ${label}「${form.name.trim()}」`);
+        onClose();
+      }
+
+      return h(
+        Dialog,
+        {
+          title: item ? `编辑 ${label}` : `新增 ${label}`,
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'submit', form: 'hive-cap-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : '保存'),
+          ),
+        },
+        h(
+          'form',
+          { id: 'hive-cap-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(FormError, { message: error }),
+          h(
+            'div',
+            { className: 'hive-formGrid' },
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-cap-name' }, '名称'),
+              h('input', {
+                id: 'hive-cap-name',
+                className: 'hive-input',
+                value: form.name,
+                maxLength: 60,
+                autoFocus: true,
+                onChange: (event) => update('name', event.target.value),
+              }),
+              h(FieldError, { message: fieldErrors.name }),
+            ),
+            h(
+              'div',
+              { className: 'hive-field' },
+              h(FieldLabel, { htmlFor: 'hive-cap-version' }, '版本'),
+              h('input', {
+                id: 'hive-cap-version',
+                className: 'hive-input',
+                value: form.version,
+                maxLength: 20,
+                onChange: (event) => update('version', event.target.value),
+              }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-cap-description' }, '描述'),
+            h('textarea', {
+              id: 'hive-cap-description',
+              className: 'hive-textarea',
+              rows: 3,
+              value: form.description,
+              onChange: (event) => update('description', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.description }),
+          ),
+        ),
+      );
+    }
+
+    function KnowledgeEntryDialog({ item, call, onClose, notify }) {
+      const [form, setForm] = useState(() => ({
+        id: item ? item.id : '',
+        name: item ? item.name : '',
+        description: item ? item.description : '',
+        content: item ? item.content : '',
+      }));
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [fieldErrors, setFieldErrors] = useState({});
+      const requestIdRef = useRef(null);
+
+      function update(key, value) {
+        setForm((previous) => ({ ...previous, [key]: value }));
+        setFieldErrors((previous) => {
+          if (!previous[key]) return previous;
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (busy) return;
+        const fields = {};
+        if (!form.name.trim()) fields.name = '请输入知识库名称。';
+        if (!form.description.trim()) fields.description = '请输入描述。';
+        if (fields.name || fields.description) {
+          setFieldErrors(fields);
+          return;
+        }
+        if (!requestIdRef.current) requestIdRef.current = uid();
+        setBusy(true);
+        setError('');
+        const type = item ? 'knowledge.update' : 'knowledge.create';
+        const payload = {
+          name: form.name.trim(),
+          description: form.description.trim(),
+          content: form.content.trim(),
+        };
+        if (item) payload.id = item.id;
+        else if (form.id.trim()) payload.id = form.id.trim();
+        const result = await call(type, payload, requestIdRef.current);
+        setBusy(false);
+        if (!result.ok) {
+          setError(result.error || '保存失败，请重试。');
+          if (result.fields) setFieldErrors(result.fields);
+          return;
+        }
+        notify(item ? `已更新知识库「${form.name.trim()}」` : `已新增知识库「${form.name.trim()}」`);
+        onClose();
+      }
+
+      return h(
+        Dialog,
+        {
+          title: item ? '编辑知识库' : '新增知识库',
+          onClose,
+          footer: h(
+            Fragment,
+            null,
+            h('span', { className: 'hive-spacer' }),
+            h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
+            h('button', { type: 'submit', form: 'hive-kb-form', className: 'hive-btn hive-btn--primary', disabled: busy }, busy ? '保存中…' : '保存'),
+          ),
+        },
+        h(
+          'form',
+          { id: 'hive-kb-form', className: 'hive-form', onSubmit: submit, noValidate: true },
+          h(FormError, { message: error }),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-kb-name' }, '名称'),
+            h('input', {
+              id: 'hive-kb-name',
+              className: 'hive-input',
+              value: form.name,
+              maxLength: 60,
+              autoFocus: true,
+              onChange: (event) => update('name', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.name }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-kb-desc' }, '描述'),
+            h('input', {
+              id: 'hive-kb-desc',
+              className: 'hive-input',
+              value: form.description,
+              maxLength: 300,
+              onChange: (event) => update('description', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.description }),
+          ),
+          h(
+            'div',
+            { className: 'hive-field' },
+            h(FieldLabel, { htmlFor: 'hive-kb-content' }, '内容'),
+            h('textarea', {
+              id: 'hive-kb-content',
+              className: 'hive-textarea',
+              rows: 5,
+              value: form.content,
+              placeholder: '知识库内容',
+              onChange: (event) => update('content', event.target.value),
+            }),
+            h(FieldError, { message: fieldErrors.content }),
+          ),
+        ),
+      );
+    }
+
+    function ResourceCenter({ kind, snapshot, query = '', call, notify }) {
+      const isSkill = kind === 'skill';
+      const label = isSkill ? 'Skill' : 'MCP';
+      const catalog = (isSkill ? snapshot.catalogs.skills : snapshot.catalogs.mcps) || [];
+      const all = (snapshot.agents || []).filter((agent) => !agent.deleted);
+      const needle = query.trim().toLowerCase();
+      const items = catalog.filter((entry) => {
+        if (!needle) return true;
+        return [entry.name, entry.id, entry.description].filter(Boolean).join(' ').toLowerCase().includes(needle);
+      });
+      const [dialog, setDialog] = useState(null);
+      const usedBy = (entry) =>
+        all.filter((agent) => (isSkill ? agent.skills : agent.mcps || []).includes(entry.id));
+
+      return h(
+        Fragment,
+        null,
+        h(
+          'div',
+          { className: 'hive-tools' },
+          h(
+            'span',
+            { className: 'hive-count', title: `${label} 总数` },
+            `${items.length} / ${catalog.length} 个 ${label}`,
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'hive-btn hive-btn--primary hive-btn--sm hive-pageAction',
+              onClick: () => setDialog({ kind: 'create' }),
+            },
+            `新增 ${label}`,
+          ),
+        ),
+        items.length === 0
+          ? h(EmptyState, {
+              title: `没有匹配的 ${label}`,
+              description: needle ? `搜索「${query.trim()}」没有找到匹配的 ${label}。` : `还没有配置 ${label}。`,
+            })
+          : h(
+              'div',
+              { className: 'hive-resourceGrid' },
+              items.map((entry) => {
+                const users = usedBy(entry);
+                return h(
+                  'article',
+                  { className: 'hive-resourceCard', key: entry.id },
+                  h(
+                    'div',
+                    { className: 'hive-resourceHead' },
+                    h('h3', { className: 'hive-resourceName' }, entry.name),
+                    h('span', { className: 'hive-ver' }, `v${entry.version || '1.0'}`),
+                  ),
+                  h('code', { className: 'hive-mono hive-resourceId' }, entry.id),
+                  h('p', { className: 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
+                  h(
+                    'div',
+                    { className: 'hive-resourceFoot' },
+                    h('span', { className: 'hive-resourceUsage' }, `被 ${users.length} 个 Agent 使用`),
+                    h(
+                      'div',
+                      { className: 'hive-resourceActions' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'hive-btn hive-btn--sm',
+                          onClick: () => setDialog({ kind: 'edit', item: entry }),
+                        },
+                        '编辑',
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'hive-btn hive-btn--sm hive-btn--dangerText',
+                          onClick: async () => {
+                            const result = await call(`${kind}.delete`, { id: entry.id });
+                            if (!result.ok) notify(result.error || '删除失败');
+                            else notify(`已删除 ${label}「${entry.name}」`);
+                          },
+                        },
+                        '删除',
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+        dialog
+          ? h(CapabilityEntryDialog, {
+              kind,
+              item: dialog.kind === 'edit' ? dialog.item : null,
+              snapshot,
+              call,
+              notify,
+              onClose: () => setDialog(null),
+            })
+          : null,
+      );
+    }
+
+    function KnowledgeCenter({ snapshot, query = '', call, notify }) {
+      const catalog = snapshot.catalogs.knowledge || [];
+      const all = (snapshot.agents || []).filter((agent) => !agent.deleted);
+      const needle = query.trim().toLowerCase();
+      const items = catalog.filter((entry) => {
+        if (!needle) return true;
+        return [entry.name, entry.description, entry.content].filter(Boolean).join(' ').toLowerCase().includes(needle);
+      });
+      const [dialog, setDialog] = useState(null);
+      return h(
+        Fragment,
+        null,
+        h(
+          'div',
+          { className: 'hive-tools' },
+          h(
+            'span',
+            { className: 'hive-count', title: '知识库总数' },
+            `${items.length} / ${catalog.length} 个知识库`,
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'hive-btn hive-btn--primary hive-btn--sm hive-pageAction',
+              onClick: () => setDialog({ kind: 'create' }),
+            },
+            '新增知识库',
+          ),
+        ),
+        items.length === 0
+          ? h(EmptyState, {
+              title: '没有匹配的知识库',
+              description: needle ? `搜索「${query.trim()}」没有找到匹配的知识库。` : '还没有配置知识库。',
+            })
+          : h(
+              'div',
+              { className: 'hive-resourceGrid' },
+              items.map((entry) => {
+                const users = all.filter((agent) => {
+                  const names = Array.isArray(agent.knowledgeItems) ? agent.knowledgeItems : [];
+                  return names.includes(entry.name) || (agent.knowledge || '').includes(entry.name);
+                });
+                return h(
+                  'article',
+                  { className: 'hive-resourceCard', key: entry.id },
+                  h(
+                    'div',
+                    { className: 'hive-resourceHead' },
+                    h('h3', { className: 'hive-resourceName' }, entry.name),
+                  ),
+                  h('p', { className: 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
+                  entry.content
+                    ? h('p', { className: 'hive-resourceContent' }, entry.content)
+                    : null,
+                  h(
+                    'div',
+                    { className: 'hive-resourceFoot' },
+                    h('span', { className: 'hive-resourceUsage' }, `被 ${users.length} 个 Agent 使用`),
+                    h(
+                      'div',
+                      { className: 'hive-resourceActions' },
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'hive-btn hive-btn--sm',
+                          onClick: () => setDialog({ kind: 'edit', item: entry }),
+                        },
+                        '编辑',
+                      ),
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'hive-btn hive-btn--sm hive-btn--dangerText',
+                          onClick: async () => {
+                            const result = await call('knowledge.delete', { id: entry.id });
+                            if (!result.ok) notify(result.error || '删除失败');
+                            else notify(`已删除知识库「${entry.name}」`);
+                          },
+                        },
+                        '删除',
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+        dialog
+          ? h(KnowledgeEntryDialog, {
+              item: dialog.kind === 'edit' ? dialog.item : null,
+              call,
+              notify,
+              onClose: () => setDialog(null),
+            })
+          : null,
+      );
+    }
+
 
     function ExpertCard({ agent, tasks, snapshot, onEdit, onView, onClaims }) {
       const catalogs = snapshot.catalogs || {};
@@ -2909,7 +3351,25 @@ window.__ModuleLoader__.load({
 
       const openTask = (id) => setDialog({ kind: 'task-detail', taskId: id });
 
-      const toolsRow = page === 1
+      const toolsRow = page >= 3
+        ? h(
+            'div',
+            { className: 'hive-tools' },
+            h(
+              'span',
+              { className: 'hive-searchWrap' },
+              h(SearchIcon),
+              h('input', {
+                type: 'search',
+                className: 'hive-input hive-search',
+                placeholder: page === 5 ? '搜索知识库名称或描述' : page === 4 ? '搜索 MCP 名称或描述' : '搜索 Skill 名称或描述',
+                'aria-label': page === 5 ? '搜索知识库' : page === 4 ? '搜索 MCP' : '搜索 Skill',
+                value: query,
+                onChange: (event) => setQuery(event.target.value),
+              }),
+            ),
+          )
+        : page === 1
         ? h(
             'div',
             { className: 'hive-tools' },
@@ -3043,6 +3503,12 @@ window.__ModuleLoader__.load({
           onFilter: (value) => setExpertFilter(value),
           picker: expertPicker,
         });
+      } else if (page === 3) {
+        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify });
+      } else if (page === 4) {
+        boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify });
+      } else if (page === 5) {
+        boardArea = h(KnowledgeCenter, { snapshot: data, query, call, notify });
       } else if (filtered.length === 0) {
         const hasAnyClaims = tasks.some((task) => task.status !== 'pending');
         boardArea = h(
@@ -3211,7 +3677,31 @@ window.__ModuleLoader__.load({
                   h('span', { className: 'hive-subSep' }, '/'),
                   '名称、描述、Skills 与 MCPs、知识库和系统提示词',
                 )
-              : null,
+              : page === 3
+                ? h(
+                    'p',
+                    { className: 'hive-sub' },
+                    `共 ${(data.catalogs.skills || []).length} 个 Skill`,
+                    h('span', { className: 'hive-subSep' }, '/'),
+                    '管理所有 Agent 可用的技能',
+                  )
+                : page === 4
+                  ? h(
+                      'p',
+                      { className: 'hive-sub' },
+                      `共 ${(data.catalogs.mcps || []).length} 个 MCP`,
+                      h('span', { className: 'hive-subSep' }, '/'),
+                      '管理所有 Agent 可用的外部服务',
+                    )
+                  : page === 5
+                    ? h(
+                        'p',
+                        { className: 'hive-sub' },
+                        `共 ${(data.catalogs.knowledge || []).length} 个知识库`,
+                        h('span', { className: 'hive-subSep' }, '/'),
+                        '管理所有 Agent 可参考的资料',
+                      )
+                    : null,
             page === 0
               ? h(Overview, {
                   snapshot: data,
@@ -3457,6 +3947,19 @@ window.__ModuleLoader__.load({
     .hive-timeCell { white-space: nowrap; color: var(--hive-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
     .hive-timeEmpty { opacity: .6; }
 
+
+    /* resource centers */
+    .hive-resourceGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .hive-resourceCard { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px 14px; border: 1px solid var(--hive-line); border-radius: 14px; background: var(--hive-surface); transition: border-color .16s ease, box-shadow .16s ease; }
+    .hive-resourceCard:hover { border-color: color-mix(in srgb, var(--hive-ink) 32%, var(--hive-line)); box-shadow: 0 10px 26px -16px rgba(16, 46, 34, .3); }
+    .hive-resourceHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .hive-resourceName { font-size: 16px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
+    .hive-resourceId { display: block; margin-top: 2px; color: var(--hive-muted); }
+    .hive-resourceDesc { margin: 10px 0 0 !important; color: var(--hive-text); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
+    .hive-resourceContent { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 6px 0 0 !important; color: var(--hive-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+    .hive-resourceFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
+    .hive-resourceUsage { color: var(--hive-muted); font-size: 11.5px; white-space: nowrap; }
+    .hive-resourceActions { display: flex; align-items: center; gap: 6px; }
 
     /* agent cards */
     .hive-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
