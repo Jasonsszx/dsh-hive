@@ -2937,7 +2937,7 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'hive-boot' },
             h(HiveMark, { size: 46 }),
-            h('h1', { className: 'hive-bootTitle' }, 'Hive 蜂群协作台'),
+            h('h1', { className: 'hive-bootTitle' }, 'SWARM IT HARD'),
             loadError
               ? h(
                   Fragment,
@@ -3210,7 +3210,7 @@ window.__ModuleLoader__.load({
               'div',
               { className: 'hive-brand' },
               h(HiveMark, { size: 26 }),
-              h('span', { className: 'hive-brandName' }, 'Hive'),
+              h('span', { className: 'hive-brandName' }, 'SWARM IT HARD'),
               h('span', { className: 'hive-brandSub' }, '蜂群协作台'),
             ),
             h(
