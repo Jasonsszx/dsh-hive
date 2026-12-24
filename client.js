@@ -11,7 +11,8 @@ window.__ModuleLoader__.load({
     const STATUS_COLOR = ['#8a9591', '#5476c8', '#c28c35', '#238763'];
     const PRIORITY_LABEL = { high: '高', medium: '中', low: '低' };
     const PRIORITY_COLOR = { high: '#d0664f', medium: '#b59453', low: '#81938b' };
-    const PAGE_TITLES = ['共享任务板', '任务流面板', '认领清单', 'Agent 中心', 'Skill 中心', 'MCP 中心', '知识库'];
+    const PAGE_TITLES = ['共享任务板', '任务流面板', '认领清单', 'Agent 中心', 'Skill 中心', 'MCP 中心', '知识库', '指挥中心'];
+    const COMMAND_PAGE = 7;
     const FLOW_COLORS = ['emerald', 'sky', 'amber', 'violet', 'rose', 'teal'];
     const FLOW_COLOR_HEX = {
       emerald: '#238763',
@@ -3686,24 +3687,28 @@ window.__ModuleLoader__.load({
       return 'M' + x1 + ' ' + y1 + ' H ' + gutter + ' V ' + y2 + ' H ' + x2;
     }
 
-    function FlowMiniCard({ task, snapshot, agentMap, className, style, onOpen, hasSuccessor }) {
+    function FlowMiniCard({ task, snapshot, agentMap, className, style, onOpen, monitor }) {
       const agent = task.claimedBy ? agentMap.get(task.claimedBy) : null;
       const lost = isLost(task, snapshot);
+      const signal = monitor?.signals.get(task.id);
+      const label = signal?.label || STATUS_LABEL[task.status];
       return h(
         'button',
         {
           type: 'button',
           className: ['hive-flowCard', 'hive-flowCard--' + task.status, className || ''].filter(Boolean).join(' '),
-          style,
+          style: signal ? { ...style, '--hive-flow-status': signal.color } : style,
+          'aria-pressed': monitor ? monitor.selected === task.id : undefined,
+          'data-task': task.id,
           title: '查看 ' + task.id + ' · ' + task.title,
-          'aria-label': '任务 ' + task.id + ' ' + task.title + '，' + STATUS_LABEL[task.status],
+          'aria-label': '任务 ' + task.id + ' ' + task.title + '，' + label,
           onClick: () => onOpen(task.id),
         },
         h(
           'span',
           { className: 'hive-flowCardTop' },
           h('span', { className: 'hive-flowCardId' }, task.id),
-          h('span', { className: 'hive-flowCardStatus' }, STATUS_LABEL[task.status]),
+          h('span', { className: 'hive-flowCardStatus' }, label),
         ),
         h('span', { className: 'hive-flowCardTitle' }, task.title),
         h(
@@ -3712,12 +3717,13 @@ window.__ModuleLoader__.load({
           agent
             ? h('span', { className: 'hive-flowCardAgent' }, agent.name + (agent.deleted ? '（已删除）' : ''))
             : h('span', { className: 'hive-flowCardAgent hive-flowCardAgent--none' }, '待认领'),
-          lost ? h('span', { className: 'hive-flowCardLost' }, '失联') : null,
+          signal?.activity ? h('span', { className: 'hive-cmdActivity' }, signal.activity) : null,
+          lost ? h('span', { className: 'hive-flowCardLost' }, monitor ? '心跳超时' : '失联') : null,
         ),
       );
     }
 
-    function FlowPanel({ snapshot, agentMap, onOpen, onCreate, onEdit, onDelete, onSwarm, flowSelect = '', flowQuery = '' }) {
+    function FlowPanel({ snapshot, agentMap, onOpen, onCreate, onEdit, onDelete, onSwarm, flowSelect = '', flowQuery = '', monitor }) {
       const allTasks = (snapshot && snapshot.tasks) || [];
       const flows = (snapshot && snapshot.flows) || [];
       const needle = flowQuery.trim().toLowerCase();
@@ -3763,7 +3769,8 @@ window.__ModuleLoader__.load({
             const done = (byId.get(edge.from) || {}).status === 'accepted';
             return h(
               'g',
-              { key: index, className: done ? 'hive-flowEdge is-done' : 'hive-flowEdge' },
+              { key: index, className: 'hive-flowEdge' + (done ? ' is-done' : '') +
+                (monitor?.chain.has(edge.to) && monitor.chain.has(edge.from) ? ' is-traced' : '') },
               h('path', {
                 d: flowEdgePath(from, to),
                 fill: 'none',
@@ -3788,8 +3795,8 @@ window.__ModuleLoader__.load({
               role: 'listitem',
               style: { left: position.x + 'px', top: position.y + 'px', width: FLOW_CARD_W + 'px' },
             },
-            h(FlowMiniCard, { task, snapshot, agentMap, onOpen }),
-            isBlocked(task)
+            h(FlowMiniCard, { task, snapshot, agentMap, onOpen, monitor }),
+            !monitor && isBlocked(task)
               ? h('span', { className: 'hive-flowBlocked' }, '等待 ' + blockingIds(task).join('、'))
               : null,
           );
@@ -3802,7 +3809,7 @@ window.__ModuleLoader__.load({
         h(
           'section',
           { className: 'hive-flowSection', 'aria-label': '任务流图' },
-          h(
+          monitor ? null : h(
             'div',
             { className: 'hive-flowSectionHead' },
             h('div', null,
@@ -3824,7 +3831,7 @@ window.__ModuleLoader__.load({
                 { className: 'hive-flowScroll' },
                 h(
                   'div',
-                  { className: 'hive-flowStage', style: { width: layout.width + 'px', height: layout.height + 'px' } },
+                  { className: 'hive-flowStage', style: { width: layout.width + 'px', height: layout.height + 'px', zoom: monitor?.zoom } },
                   layout.bandRects.map((band) => {
                     const color = band.flowId === null ? '#9aa5a1' : (FLOW_COLOR_HEX[band.color] || FLOW_COLOR_HEX.emerald);
                     return h(
@@ -3847,7 +3854,7 @@ window.__ModuleLoader__.load({
                 ),
               ),
         ),
-        flows.length > 0
+        !monitor && flows.length > 0
           ? h(
               'section',
               { className: 'hive-flowList', 'aria-label': '任务流列表' },
@@ -4324,6 +4331,186 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // ------------------------------------------------------------ Command center
+    const RUN_LABELS = { running: '运行中', failed: '执行失败', stopped: '已停止', idle: '本轮完成', unknown: '待核实' };
+    const HANDOFF = { 'task.claimed': '认领任务', 'task.submitted': '提交给验收人', 'task.returned': '退回修改', 'task.accepted': '验收通过', 'task.released': '释放任务' };
+
+    function taskSignal(task, byId, agents) {
+      const waiting = (task.dependsOn || []).filter(id => byId.get(id)?.status !== 'accepted');
+      const linked = agents.filter(a => a.taskIds.includes(task.id));
+      const active = linked.find(a => a.status === 'running');
+      let label = STATUS_LABEL[task.status], color = STATUS_COLOR[STATUSES.indexOf(task.status)];
+      if (task.status === 'pending' && waiting.length) { label = '等待依赖'; color = 'var(--hive-warn)'; }
+      if (task.status === 'review') color = FLOW_COLOR_HEX.violet;
+      if (task.status === 'working' && linked.some(a => a.status === 'failed')) { label = '关联会话失败'; color = 'var(--hive-danger)'; }
+      return { label, color, waiting, linked, activity: active ? `关联 · ${active.action}` : '' };
+    }
+
+    function dependencyTrace(task, signals) {
+      const chain = new Set(), roots = [];
+      const queue = task ? [task.id] : [];
+      while (queue.length) {
+        const id = queue.pop();
+        if (chain.has(id)) continue;
+        chain.add(id);
+        const waiting = signals.get(id)?.waiting || [];
+        if (waiting.length) queue.push(...waiting);
+        else if (id !== task.id) roots.push(id);
+      }
+      return { chain, roots };
+    }
+
+    function useMonitor(rootSessionId) {
+      const [live, setLive] = useState({});
+      const [generation, retry] = useState(0);
+      useEffect(() => {
+        if (!rootSessionId) return;
+        let disposed = false, timer, controller;
+        async function poll() {
+          if (disposed || document.hidden || controller) return;
+          controller = new AbortController();
+          const deadline = setTimeout(() => controller.abort(), 20000);
+          try {
+            const response = await fetch('/__dsh-hive/monitor?rootSessionId=' + encodeURIComponent(rootSessionId), {
+              credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+            });
+            const body = await response.json();
+            if (!response.ok || !body.ok) throw new Error('monitor');
+            if (!disposed) setLive({ data: body.value, at: Date.now() });
+          } catch (error) {
+            if (!disposed) setLive(previous => ({ ...previous, error: error.name === 'AbortError' ? '读取超时' : '更新失败，请确认已打开主会话。' }));
+          } finally {
+            clearTimeout(deadline);
+            controller = null;
+            if (!disposed && !document.hidden) timer = setTimeout(poll, 5000);
+          }
+        }
+        function visibility() { clearTimeout(timer); if (!document.hidden) poll(); }
+        document.addEventListener('visibilitychange', visibility);
+        poll();
+        return () => { disposed = true; clearTimeout(timer); controller?.abort(); document.removeEventListener('visibilitychange', visibility); };
+      }, [rootSessionId, generation]);
+      return { ...live, retry: () => retry(n => n + 1) };
+    }
+
+    function CommandCenter({ snapshot, agentMap, rootSessionId, openSession, openTask, onDispatch }) {
+      const live = useMonitor(rootSessionId);
+      const [scope, setScope] = useState('');
+      const [picked, setPicked] = useState('');
+      const [zoom, setZoom] = useState(1);
+      const [eventType, setEventType] = useState('all');
+      const [focus, setFocus] = useState('');
+      const [frozen, setFrozen] = useState(null);
+      const graph = useRef(null);
+      const rosterRef = useRef(null);
+      const flow = snapshot.flows.find(f => f.id === scope);
+      const tasks = snapshot.tasks.filter(t => !flow || t.flowId === flow.id);
+      const ids = new Set(tasks.map(t => t.id));
+      const byId = new Map(snapshot.tasks.map(t => [t.id, t]));
+      const agents = (live.data?.agents || []).filter(a => !flow || a.taskIds.some(id => ids.has(id)));
+      const instances = new Map(agents.map(a => [a.id, a]));
+      const signals = new Map(snapshot.tasks.map(t => [t.id, taskSignal(t, byId, agents)]));
+      const done = tasks.filter(t => t.status === 'accepted').length;
+      const blocked = tasks.filter(t => t.status === 'pending' && signals.get(t.id).waiting.length);
+      const reviews = tasks.filter(t => t.status === 'review');
+      const failures = agents.filter(a => a.status === 'failed');
+      const running = agents.filter(a => a.status === 'running');
+      const metered = agents.filter(a => Number.isFinite(a.tokens));
+      const tokens = metered.reduce((total, a) => total + a.tokens, 0);
+      const failedTask = tasks.find(t => t.status === 'working' && failures.some(a => a.taskIds.includes(t.id)));
+      const selected = tasks.find(t => t.id === picked) || failedTask || blocked[0] || reviews[0] || tasks.find(t => t.status === 'working') || tasks[0];
+      const signal = selected && signals.get(selected.id);
+      const { chain, roots } = dependencyTrace(selected, signals);
+      const time = ts => formatFull(ts, snapshot.workspace.timezone).slice(-8);
+      const duration = ms => ms == null ? '—' : `${Math.floor(ms / 60000)}分${Math.floor(ms / 1000) % 60}秒`;
+      const btn = (label, onClick, opts = {}) => h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick, ...opts }, label);
+      const muted = text => h('span', { className: 'hive-muted' }, text);
+      function locate(id) {
+        if (!ids.has(id)) return openTask(id);
+        setPicked(id);
+        const node = Array.from(graph.current?.querySelectorAll('[data-task]') || []).find(el => el.dataset.task === id);
+        node?.scrollIntoView({ block: 'nearest', inline: 'center' });
+      }
+      const events = [
+        ...(live.data?.events || []).filter(e => instances.has(e.sessionId)),
+        ...(snapshot.recentTransitions || []).filter(e => ids.has(e.taskId)).map(e => ({
+          time: Date.parse(e.ts), kind: 'board', taskId: e.taskId, text: `${e.actor || '成员'} · ${HANDOFF[e.kind]}`,
+        })),
+      ].sort((a, b) => b.time - a.time);
+      const visible = (frozen || events).filter(e => (eventType === 'all' || e.kind === eventType) && (!focus || focus === e.sessionId));
+      const message = !rootSessionId ? '打开主会话后，可查看同目录下的子智能体。' : live.error ?
+        `${live.error}${live.at ? ` · 数据已过期，最后更新 ${time(live.at)}` : ''}` : (!live.data ? '正在读取子会话…' :
+        `同目录子会话 ${live.data.agents.length} / ${live.data.total} · ${flow ? '仅统计手动关联项' : '优先展示活跃会话'} · ${time(live.at)} 更新`);
+      function showInstance(a) {
+        setFocus(a.id);
+        setEventType('all');
+        setFrozen(null);
+        const row = Array.from(rosterRef.current?.querySelectorAll('[data-agent]') || []).find(el => el.dataset.agent === a.id);
+        row?.scrollIntoView({ block: 'nearest' });
+        row?.focus({ preventScroll: true });
+      }
+      const metric = (label, value, onClick) => h(onClick ? 'button' : 'div', { className: 'hive-metric', onClick, type: onClick ? 'button' : undefined }, h('span', { className: 'hive-metricLabel' }, label, onClick ? ' ↗' : ''), h('b', null, value));
+      const overview = h('section', { className: 'hive-overview', 'aria-label': '指挥中心概览' }, h(Wave),
+        h('div', { className: 'hive-progressBox' }, h('div', { className: 'hive-eyeline' }, '任务验收进度'),
+          h('div', { className: 'hive-number' }, done, h('span', null, ` / ${tasks.length}`), h('small', null, tasks.length ? `${Math.round(done * 100 / tasks.length)}%` : '尚无任务')),
+          h('div', { className: 'hive-meter' }, h('i', { style: { width: `${100 * done / (tasks.length || 1)}%` } }))),
+        h('div', { className: 'hive-metrics' }, metric('运行中 Agent', live.data ? running.length : '—', running[0] && (() => showInstance(running[0]))),
+          metric('等待依赖', blocked.length, blocked[0] && (() => locate(blocked[0].id))),
+          metric('待验收', reviews.length, reviews[0] && (() => locate(reviews[0].id))),
+          metric('失败会话', live.data ? failures.length : '—', failures[0] && (() => showInstance(failures[0]))),
+          metric(metered.length < agents.length ? 'Token · 部分' : '会话 Token', metered.length ? tokens.toLocaleString() : '—')));
+      const detail = h('aside', { className: 'hive-cmdBox' },
+        h('div', { className: 'hive-cmdBar' }, h('h2', { className: 'hive-flowSectionTitle' }, '节点详情'), selected && muted(selected.id)),
+        selected ? h(Fragment, null,
+          h('h3', null, selected.title),
+          h('div', { className: 'hive-cmdBar' }, h('b', { style: { color: signal.color } }, signal.label), muted(agentMap.get(selected.claimedBy)?.name || '待认领')),
+          muted(`任务板更新 · ${formatFull(selected.updatedAt, snapshot.workspace.timezone)}`),
+          isLost(selected, snapshot) && h('p', { className: 'hive-cmdWarn' }, '任务心跳超时，请核对执行记录。'),
+          roots.length > 0 && h('div', { className: 'hive-cmdTrace' }, h('b', null, '最上游未完成项'), roots.map(id =>
+            btn(`${id} · ${byId.get(id)?.title || '依赖不可用'}`, () => locate(id), { key: id }))),
+          signal.linked.map(a => btn(`${a.name} · ${a.action}`, () => openSession(a.id), { key: a.id, title: '打开手动关联的会话' })),
+          !signal.linked.length && h('p', { className: 'hive-muted' }, '当前监控范围内无关联会话。'),
+          btn(selected.status === 'review' ? '查看并验收' : '查看任务详情', () => openTask(selected.id), { className: 'hive-btn hive-btn--primary hive-btn--sm' })) : muted('暂无可选节点'),
+        (blocked.length + reviews.length > 0) && h('div', { className: 'hive-cmdTrace' }, h('b', null, '快速定位'), [...reviews, ...blocked].map(t =>
+          btn(`${t.id} · ${signals.get(t.id).label}`, () => locate(t.id), { key: t.id, title: t.title }))));
+      const roster = h('section', { className: 'hive-cmdBox' }, h('div', { className: 'hive-cmdBar' }, h('h2', { className: 'hive-flowSectionTitle' }, 'Agent 动态'), muted('本轮耗时 / 会话 Token')),
+        !agents.length && muted(live.data ? '暂无符合范围的子会话' : message),
+        h('div', { className: 'hive-cmdRows', ref: rosterRef }, agents.map(a => h('div', { key: a.id, className: 'hive-cmdRow' },
+          h('button', { type: 'button', className: 'hive-cmdLink', 'data-agent': a.id, onClick: () => setFocus(a.id === focus ? '' : a.id), 'aria-pressed': a.id === focus, title: '筛选该实例的事件' },
+            h('b', null, a.name), muted((a.taskIds.length ? a.taskIds.join('、') + ' · ' : '') + a.action)),
+          h('div', null, h('b', { className: `hive-cmd-${a.status}` }, RUN_LABELS[a.status]), muted(`${duration(a.elapsedMs)} / ${a.tokens?.toLocaleString() ?? '—'}`)),
+          btn('会话', () => openSession(a.id), { 'aria-label': `打开${a.name}会话` })))),
+        muted('任务状态取自共享板；手动关联不代表执行归属。费用暂无可靠数据。'));
+      const feed = h('section', { className: 'hive-cmdBox' }, h('div', { className: 'hive-cmdBar' }, h('h2', { className: 'hive-flowSectionTitle' }, '事件流'),
+        h('span', { className: 'hive-spacer' }), h('select', { className: 'hive-select', value: eventType, 'aria-label': '筛选事件', onChange: e => setEventType(e.target.value) },
+          Object.entries({ all: '全部事件', board: '任务交接', tool: '工具调用', turn: '执行轮次', error: '异常' }).map(([key, title]) => h('option', { key, value: key }, title))),
+        btn(frozen ? '继续更新' : '暂停滚动', () => setFrozen(frozen ? null : events))),
+        focus && btn(`${instances.get(focus)?.name || '已选实例'} ×`, () => setFocus('')),
+        !visible.length && muted('暂无此类事件'),
+        h('div', { className: 'hive-cmdRows' }, visible.map((e, i) => h('button', {
+          type: 'button', key: `${e.time}-${i}`, className: 'hive-cmdRow hive-cmdLink', title: formatFull(e.time, snapshot.workspace.timezone),
+          onClick: () => e.taskId ? locate(e.taskId) : openSession(e.sessionId),
+        }, h('time', { className: 'hive-mono' }, time(e.time)), h('b', { className: e.kind === 'error' ? 'hive-cmd-failed' : '' }, e.text),
+        muted(e.taskId || instances.get(e.sessionId)?.name || '子会话')))));
+      return h('div', { className: 'hive-cmd' },
+        h('div', { className: 'hive-cmdBar' },
+          h('select', { className: 'hive-select', 'aria-label': '监控范围', value: flow?.id || '', onChange: e => {
+            setScope(e.target.value); setPicked(''); setFocus(''); setFrozen(null);
+          } }, h('option', { value: '' }, '全部任务流'), snapshot.flows.map(f => h('option', { key: f.id, value: f.id }, f.name))),
+        live.error ? h('span', { className: 'hive-cmdWarn', role: 'status' }, message) : muted(message), live.error && btn('重试', live.retry), h('span', { className: 'hive-spacer' }),
+          flow && btn(flow.confirmedAt ? '重新派发…' : '派发任务流…', () => onDispatch(flow), { disabled: !tasks.length })),
+        overview,
+        h('div', { className: 'hive-cmdBar' }, h('h2', { className: 'hive-flowSectionTitle' }, '执行拓扑'),
+          h('span', { className: 'hive-cmdLegend' }, [['已验收', STATUS_COLOR[3]], ['执行中', STATUS_COLOR[1]], ['等待依赖', 'var(--hive-warn)'], ['关联会话失败', 'var(--hive-danger)'], ['待验收', FLOW_COLOR_HEX.violet]].map(([name, color]) =>
+            h('span', { key: name }, h('i', { style: { background: color } }), name))), h('span', { className: 'hive-spacer' }),
+          btn('−', () => setZoom(z => z - .125), { 'aria-label': '缩小拓扑', disabled: zoom <= .5 }),
+          btn(`${Math.round(zoom * 100)}%`, () => setZoom(1), { title: '重置缩放' }),
+          btn('+', () => setZoom(z => z + .125), { 'aria-label': '放大拓扑', disabled: zoom >= 1.5 })),
+        h('div', { className: 'hive-cmdGrid' },
+          h('div', { ref: graph, className: 'hive-cmdGraph' }, h(FlowPanel, { key: flow?.id || 'all', snapshot, agentMap, flowSelect: flow?.id, onOpen: setPicked, monitor: { signals, chain, selected: selected?.id, zoom } })), detail),
+        h('div', { className: 'hive-cmdGrid hive-cmdLower' }, roster, feed));
+    }
+
     // --------------------------------------------------------------- Hive panel
 
     function HivePanel(props) {
@@ -4335,7 +4522,7 @@ window.__ModuleLoader__.load({
       const [loadError, setLoadError] = useState('');
       const [syncError, setSyncError] = useState('');
       const [lastSync, setLastSync] = useState(0);
-      const [page, setPage] = useState(0);
+      const [page, setPage] = useState(COMMAND_PAGE);
       const [query, setQuery] = useState('');
       const [agentFilter, setAgentFilter] = useState('');
       const [statusFilter, setStatusFilter] = useState('');
@@ -4531,7 +4718,7 @@ window.__ModuleLoader__.load({
 
       const openTask = (id) => setDialog({ kind: 'task-detail', taskId: id });
 
-      const toolsRow = page >= 4
+      const toolsRow = page === COMMAND_PAGE ? null : page >= 4
         ? h(
             'div',
             { className: 'hive-tools' },
@@ -4679,7 +4866,11 @@ window.__ModuleLoader__.load({
       );
 
       let boardArea = null;
-      if (page === 0) {
+      if (page === COMMAND_PAGE) {
+        const rootSessionId = getCurrentSessionId?.();
+        boardArea = h(CommandCenter, { key: rootSessionId || 'offline', rootSessionId, snapshot: data, agentMap,
+          openTask, openSession, onDispatch: flow => setDialog({ kind: 'flow-swarm', flow }) });
+      } else if (page === 0) {
         if (stats.total === 0) {
           boardArea = h(
             EmptyState,
@@ -4882,17 +5073,17 @@ window.__ModuleLoader__.load({
             h(
               'nav',
               { className: 'hive-nav', 'aria-label': '蜂群协作台导航' },
-              PAGE_TITLES.map((label, index) =>
+              [COMMAND_PAGE, 0, 1, 2, 3, 4, 5, 6].map(index =>
                 h(
                   'button',
                   {
-                    key: label,
+                    key: index,
                     type: 'button',
                     'aria-current': page === index ? 'page' : undefined,
                     className: page === index ? 'is-on' : '',
                     onClick: () => goPage(index),
                   },
-                  label,
+                  PAGE_TITLES[index],
                 ),
               ),
             ),
@@ -5137,6 +5328,45 @@ window.__ModuleLoader__.load({
     .hive-pageAction { margin-left: auto; }
     .hive-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -4px 0 22px !important; color: var(--hive-muted); font-size: 13px; }
     .hive-subSep { color: var(--hive-line-strong); }
+
+    .hive-cmdBar, .hive-cmdLegend, .hive-cmdTrace { display:flex; flex-wrap:wrap; align-items:center; gap:9px; }
+    .hive-cmd > .hive-cmdBar { margin-bottom:14px; }
+    .hive-cmd .hive-select { max-width:100%; }
+    .hive-cmd .hive-muted, .hive-cmdLegend { font-size:12px; color:var(--hive-muted); }
+    .hive-cmd .hive-metrics { justify-content:space-between; gap:12px; }
+    .hive-cmd div.hive-metric { cursor:default; }
+    .hive-cmdLegend { gap:12px; margin-left:6px; }
+    .hive-cmdLegend i { display:inline-block; width:8px; height:8px; margin-right:5px; border-radius:50%; }
+    .hive-cmdGrid { display:grid; grid-template-columns:minmax(0,1fr) minmax(268px,24%); gap:16px; }
+    .hive-cmdGraph, .hive-cmdBox { min-width:0; }
+    .hive-cmdGraph .hive-flowSection { margin:0; }
+    .hive-cmdGraph .hive-flowScroll, .hive-cmdGrid aside { max-height:clamp(320px,47vh,570px); overflow:auto; }
+    .hive-cmdGraph .hive-flowCard[aria-pressed=true] { outline:2px solid var(--hive-ink-lit); outline-offset:3px; }
+    .hive-cmdGraph .hive-flowCardStatus { color:color-mix(in srgb,var(--hive-flow-status) 68%,var(--hive-text)); }
+    .hive-cmdGraph .hive-flowCardAgent, .hive-cmdActivity { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .hive-cmdGraph .hive-flowEdge.is-traced path { stroke:var(--hive-warn); }
+    .hive-cmdGraph .hive-flowEdge.is-traced path:first-child { stroke-dasharray:5 4; stroke-width:2; }
+    .hive-cmdGraph .hive-flowEdge.is-traced path:last-child { fill:var(--hive-warn); }
+    .hive-cmdBox { display:flex; flex-direction:column; align-items:stretch; gap:12px; padding:17px; border:1px solid var(--hive-line); border-radius:14px; background:var(--hive-surface); overflow-wrap:anywhere; }
+    .hive-cmdBox > .hive-cmdBar:first-child { justify-content:space-between; border-bottom:1px solid var(--hive-line); padding-bottom:11px; }
+    .hive-cmdBox > *, .hive-cmdRows > * { flex:none; }
+    .hive-cmdBox .hive-btn { white-space:normal; height:auto; min-height:29px; padding:5px 10px; max-width:100%; }
+    .hive-cmdTrace { border-top:1px solid var(--hive-line); padding-top:12px; font-size:12px; }
+    .hive-cmdTrace b { width:100%; }
+    .hive-cmdLower { grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:16px; }
+    .hive-cmdRows { max-height:300px; overflow:auto; }
+    .hive-cmd .hive-cmdLink { background:transparent; padding:5px; border:0; cursor:pointer; text-align:left; font-size:13px; }
+    .hive-cmdLink:hover, .hive-cmdLink[aria-pressed=true] { background:var(--hive-surface-2); border-radius:7px; }
+    .hive-cmd .hive-cmdRow { display:grid; align-items:center; grid-template-columns:minmax(0,1fr) auto auto; width:100%; gap:12px; padding:10px 0; border-bottom:1px solid var(--hive-line); font-size:13px; }
+    .hive-cmd .hive-cmdRow.hive-cmdLink { grid-template-columns:auto minmax(0,1fr) auto; padding:12px 6px; }
+    .hive-cmdRow .hive-muted { display:block; }
+    .hive-cmdRow b { font-weight:600; }
+    .hive-cmdRow time { color:var(--hive-muted); }
+    .hive-cmdWarn { color:var(--hive-warn); }
+    .hive-cmd-failed { color:var(--hive-danger); }
+    .hive-cmd-running { color:var(--hive-ink-lit); }
+    @container (max-width:900px) { .hive-cmdGrid { grid-template-columns:minmax(0,1fr); } .hive-cmdGrid aside { max-height:none; } }
+    @container (max-width:480px) { .hive-cmd .hive-cmdRow.hive-cmdLink { grid-template-columns:auto minmax(0,1fr); } .hive-cmdRow.hive-cmdLink .hive-muted { grid-column:2; } }
 
     /* overview */
     .hive-overview {
@@ -5641,6 +5871,6 @@ window.__ModuleLoader__.load({
       }, HivePanel));
     }
 
-    return { inject: ['slots'], apply, __test: { computeFlowLayout, FlowPanel, FlowMiniCard, buildFlowDispatchPrompt, FlowEditDialog, FlowSwarmDialog } };
+    return { inject: ['slots'], apply, __test: { taskSignal, dependencyTrace, computeFlowLayout, FlowPanel, FlowMiniCard, buildFlowDispatchPrompt, FlowEditDialog, FlowSwarmDialog } };
   },
 });

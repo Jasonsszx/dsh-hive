@@ -6,6 +6,8 @@
 
 ## 有什么
 
+- **指挥中心（0.2 预览）**：打开 Hive 默认进入。选中任务流可查看验收进度、等待依赖、关联失败会话和任务交接，点节点追踪最上游未完成项，点实例筛选事件。蓝色节点表示看板执行状态，不等同于真实 Agent 正在运行。派发沿用原有确认窗口，重新派发是新请求，不会停止旧实例。
+- **运行数据**：指挥中心可见时，每轮读取后约 5 秒刷新，取所选主会话同目录中最多 12 个子会话，优先 live。只把 live 且存在未结束轮次的实例计入运行中。指定任务流时仅统计手动关联的实例；耗时是最近轮次，Token 为可用会话记录累计，不含继承事件，不代表本任务独占用量。暂停滚动仅冻结事件列表，不暂停 Agent。无主会话时仍能查看任务板数据。
 - **共享任务板**：看板与列表双视图；按编号/标题搜索、按认领专家和状态筛选。列内计数随筛选变化，顶部进度始终是工作区全量。
 - **任务流面板**：用有向无环图展示任务之间的依赖关系，同一任务流的任务用虚线框圈在一起，可并存与交叉；支持新建/编辑/删除任务流、按任务流筛选、给任务流加任务。任务的「前置依赖」在登记任务时可多选，未完成前该任务不可被认领（`canClaim=false`，认领接口返回 `CONFLICT`）；依赖成环或引用不存在的任务会被拒绝。任务流列表里的「蜂群模式」会把该任务流派发给主对话：在动作路由中打开 DSH 的 Agent Teams 模式（`agentTeams.setEnabled`）并把任务流提示词队列发送到该会话。
 - **任务生命周期**：登记 → 待认领 → 执行中 → 待验收 → 已验收。支持模拟专家认领、追加执行记录、提交成果、退回修改、验收通过、刷新心跳，以及管理员填写原因后释放执行中任务。
@@ -83,6 +85,7 @@
 | `GET /__dsh-hive/agent?id=agt_atlas` | 单个专家详情、使用统计与变更记录 |
 | `GET /__dsh-hive/subagents?taskId=H-122&rootSessionId=...` | 主会话同工作目录的 DSH 子智能体会话 |
 | `GET /__dsh-hive/session?id=...&rootSessionId=...` | 同工作目录的子智能体会话正文 |
+| `GET /__dsh-hive/monitor?rootSessionId=...` | 同工作目录子会话的轮次状态、用量与脱敏事件摘要 |
 | `POST /__dsh-hive/action` | 任务/专家生命周期写操作 |
 
 写操作类型：`task.create`、`task.claim`、`task.append`、`task.submit`、`task.accept`、`task.return`、`task.release`、`task.heartbeat`、`task.linkSession`、`task.unlinkSession`、`flow.create`、`flow.update`、`flow.delete`、`flow.confirm`、`agent.create`、`agent.update`、`agent.pin`、`agent.delete`、`demo.reset`。`task.create` 可带 `flowId` 与 `dependsOn`（任务编号数组）。关联和取消关联都要传 `rootSessionId` 与 `sessionId`。

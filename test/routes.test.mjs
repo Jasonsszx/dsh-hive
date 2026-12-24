@@ -82,6 +82,10 @@ test('snapshot and task resource routes return JSON envelopes', async () => {
     assert.equal(body.ok, true);
     assert.equal(body.value.stats.total, 11);
     assert.equal(body.value.stats.acceptedPct, 27);
+    assert.ok(body.value.recentTransitions.length > 0);
+    for (const event of body.value.recentTransitions) {
+      assert.deepEqual(Object.keys(event).sort(), ['actor', 'kind', 'seq', 'taskId', 'ts']);
+    }
 
     const taskRoute = t.routes.get('/__dsh-hive/task');
     assert.equal(taskRoute.auth, 'required');
@@ -201,7 +205,7 @@ test('action route rejects cross-site writes and invalid JSON, then applies a va
 
 test('disposing the plugin unregisters all routes', () => {
   const t = setup();
-  assert.equal(t.routes.size, 7);
+  assert.equal(t.routes.size, 8);
   t.dispose();
   assert.equal(t.routes.size, 0);
   fs.rmSync(t.dir, { recursive: true, force: true });

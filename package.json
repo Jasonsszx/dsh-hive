@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-hive",
-  "version": "0.1.1",
+  "version": "0.2.0-preview.1",
   "private": true,
   "description": "Hive swarm workspace (DSH plugin): shared task board, WorkBuddy-style Agent center with templates and knowledge base, claim list, and real DSH subagent sessions linked to tasks.",
   "type": "module",
