@@ -81,11 +81,13 @@
 | `GET /__dsh-hive/snapshot` | 任务板 + 专家列表 + 目录（分类、头像、预置专家等） |
 | `GET /__dsh-hive/task?id=H-125&limit=50&afterSeq=0` | 单个任务与分页事件 |
 | `GET /__dsh-hive/agent?id=agt_atlas` | 单个专家详情、使用统计与变更记录 |
-| `GET /__dsh-hive/subagents?taskId=H-122` | 某任务的 DSH 子智能体会话 |
-| `GET /__dsh-hive/session?id=...` | 子智能体会话的展示用对话 |
+| `GET /__dsh-hive/subagents?taskId=H-122&rootSessionId=...` | 主会话同工作目录的 DSH 子智能体会话 |
+| `GET /__dsh-hive/session?id=...&rootSessionId=...` | 同工作目录的子智能体会话正文 |
 | `POST /__dsh-hive/action` | 任务/专家生命周期写操作 |
 
-写操作类型：`task.create`、`task.claim`、`task.append`、`task.submit`、`task.accept`、`task.return`、`task.release`、`task.heartbeat`、`task.linkSession`、`task.unlinkSession`、`flow.create`、`flow.update`、`flow.delete`、`flow.confirm`、`agent.create`、`agent.update`、`agent.pin`、`agent.delete`、`demo.reset`。`task.create` 可带 `flowId` 与 `dependsOn`（任务编号数组）；`flow.confirm` 可带 `sessionId` 与 `prompt`，由路由层开启 Agent Teams 模式并派发提示词。
+写操作类型：`task.create`、`task.claim`、`task.append`、`task.submit`、`task.accept`、`task.return`、`task.release`、`task.heartbeat`、`task.linkSession`、`task.unlinkSession`、`flow.create`、`flow.update`、`flow.delete`、`flow.confirm`、`agent.create`、`agent.update`、`agent.pin`、`agent.delete`、`demo.reset`。`task.create` 可带 `flowId` 与 `dependsOn`（任务编号数组）。关联和取消关联都要传 `rootSessionId` 与 `sessionId`。
+
+`flow.confirm` 必须提供顶层 `requestId` 和 `payload` 中的任务流 `id`、目标主会话 `sessionId`、非空 `prompt`。不会自动选择其他会话。发送前持久化请求标识，收到入队确认后才标记已派发。重试时保留相同参数和标识；若提示结果未知，请先检查目标会话，重新打开窗口会生成新请求。重置演示会清空请求历史。
 
 ## 这一版的边界
 
@@ -93,7 +95,7 @@
 
 - 认领身份由面板选择，是模拟调用；认领/提交不会自动启动、续聊或结束一个真实子智能体。子智能体会话只读取本机 DSH 已有的记录；关联是任务上的手动标记，不是执行因果。
 - 现在还没有把「我的专家」直接写成 DSH / WorkBuddy 的 `expert.yaml` 或 Agent Preset；专家档案与 DSH 运行时是两套配置，后续可做导出/同步。
-- 子智能体会话列表覆盖本机 DSH 现有的全部子智能体会话（最多显示最近 12 个及已关联项），不按工作区别过滤；「匹配任务」只表示任务编号或标题出现在会话首条指令中，是提示而非可信授权。
+- 子智能体列表、正文与关联按所选主会话的工作目录精确过滤（最多最近 12 个及同目录已关联项）。无法确定目录时不展示。不同工作树或子目录不合并。「匹配任务」仅为提示。任务板仍为共享单工作区，目录过滤不是多用户权限隔离。
 - 没有接入 DSH Agent 运行时、真实登录身份或跨用户权限。
 - 单机单进程、单工作区。读写通过本地文件串行完成；没有服务端事务、跨进程锁或生产级并发保证。
 - 交付物目前是文本；没有文件上传/下载与附件版本。

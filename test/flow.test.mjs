@@ -10,6 +10,7 @@ function setup() {
   const store = new HiveStore({ dataDir: dir, seedDemo: true, now: () => new Date('2026-12-22T10:00:00Z') });
   return {
     store,
+    dir,
     close() {
       fs.rmSync(dir, { recursive: true, force: true });
     },
@@ -143,6 +144,31 @@ test('flow.confirm marks a flow as hive dispatched and answers with member tasks
     assert.ok(result.tasks.length > 0);
     const again = t.store.applyAction('flow.confirm', { id: flow.id, prompt: '请处理这条任务流' }, 'confirm-1');
     assert.deepEqual(again, result);
+  } finally {
+    t.close();
+  }
+});
+
+test('dispatch reserves before sending, survives restart and never replays uncertain delivery', async () => {
+  const t = setup();
+  try {
+    const flow = t.store.snapshot().flows[0];
+    const args = { id: flow.id, sessionId: 'root', prompt: 'work' };
+    const gate = Promise.withResolvers();
+    let calls = 0;
+    const prepare = () => async () => { calls++; await gate.promise; };
+    const first = t.store.dispatchFlow(args, 'running', prepare);
+    await assert.rejects(t.store.dispatchFlow(args, 'running', prepare), { code: 'CONFLICT' });
+    const reopen = () => new HiveStore({ dataDir: t.dir });
+    await assert.rejects(reopen().dispatchFlow(args, 'running', prepare), { code: 'CONFLICT' });
+    assert.deepEqual(t.store.snapshot().flows[0], flow);
+    gate.resolve();
+    const result = await first;
+    assert.deepEqual(await reopen().dispatchFlow(args, 'running', prepare), result);
+    const fail = () => async () => { calls++; throw new Error('delivery unknown'); };
+    await assert.rejects(t.store.dispatchFlow(args, 'lost', fail), { code: 'CONFLICT' });
+    await assert.rejects(reopen().dispatchFlow(args, 'lost', prepare), { code: 'CONFLICT' });
+    assert.equal(calls, 2);
   } finally {
     t.close();
   }

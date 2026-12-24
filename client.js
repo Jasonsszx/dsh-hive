@@ -2600,7 +2600,7 @@ window.__ModuleLoader__.load({
       return formatFull(date.toISOString(), timeZone);
     }
 
-    function SubagentSessionsSection({ task, snapshot, call, openSession, onSuccess }) {
+    function SubagentSessionsSection({ task, snapshot, call, openSession, onSuccess, rootSessionId }) {
       const timeZone = snapshot.workspace.timezone;
       const [state, setState] = useState({
         loading: true, error: '', items: [], available: true, message: '', total: 0,
@@ -2617,7 +2617,7 @@ window.__ModuleLoader__.load({
         const seq = loadSeq.current + 1;
         loadSeq.current = seq;
         try {
-          const response = await fetch(`${SUBAGENTS_URL}?taskId=${encodeURIComponent(task.id)}`, {
+          const response = await fetch(`${SUBAGENTS_URL}?taskId=${encodeURIComponent(task.id)}&rootSessionId=${encodeURIComponent(rootSessionId)}`, {
             credentials: 'same-origin',
             cache: 'no-store',
             headers: { accept: 'application/json' },
@@ -2649,7 +2649,7 @@ window.__ModuleLoader__.load({
             error: error instanceof Error ? error.message : '读取子智能体会话失败。',
           }));
         }
-      }, [task.id]);
+      }, [task.id, rootSessionId]);
 
       useEffect(() => {
         loadSessions();
@@ -2671,7 +2671,7 @@ window.__ModuleLoader__.load({
         transcriptSeq.current = seq;
         setTranscript({ loading: true, error: '', data: null, id });
         try {
-          const response = await fetch(`${SESSION_URL}?id=${encodeURIComponent(id)}`, {
+          const response = await fetch(`${SESSION_URL}?id=${encodeURIComponent(id)}&rootSessionId=${encodeURIComponent(rootSessionId)}`, {
             credentials: 'same-origin',
             cache: 'no-store',
             headers: { accept: 'application/json' },
@@ -2696,7 +2696,7 @@ window.__ModuleLoader__.load({
             id,
           });
         }
-      }, []);
+      }, [rootSessionId]);
 
       useEffect(() => {
         if (activeId) loadTranscript(activeId);
@@ -2708,7 +2708,7 @@ window.__ModuleLoader__.load({
         setLinkError('');
         const result = await call(
           item.linked ? 'task.unlinkSession' : 'task.linkSession',
-          { id: task.id, sessionId: item.id, sessionTitle: item.title, expectedVersion: task.version },
+          { id: task.id, rootSessionId, sessionId: item.id, sessionTitle: item.title, expectedVersion: task.version },
           uid(),
         );
         setLinkBusyId('');
@@ -2790,7 +2790,7 @@ window.__ModuleLoader__.load({
             ? h(
                 'p',
                 { className: 'hive-subagentNote' },
-                '没有找到与任务编号或标题直接匹配的子智能体会话，下面显示本机最近的子智能体会话；你可以手动关联到当前任务。',
+                '没有直接匹配的会话，下面显示当前工作区最近的子智能体会话，可手动关联。',
               )
             : null,
           h(
@@ -2938,7 +2938,7 @@ window.__ModuleLoader__.load({
 
     // ------------------------------------------------------------ task detail
 
-    function TaskDetailDialog({ taskId, snapshot, call, onClose, notify, openSession }) {
+    function TaskDetailDialog({ taskId, snapshot, call, onClose, notify, openSession, rootSessionId }) {
       const [detail, setDetail] = useState(null);
       const [loading, setLoading] = useState(true);
       const [loadError, setLoadError] = useState('');
@@ -3406,13 +3406,15 @@ window.__ModuleLoader__.load({
               h('span', null, ' 已超过 5 分钟没有心跳。管理员可核对情况后填写原因释放任务。'),
             )
           : null,
-        h(SubagentSessionsSection, {
+        rootSessionId ? h(SubagentSessionsSection, {
+          key: rootSessionId,
+          rootSessionId,
           task,
           snapshot,
           call,
           openSession,
           onSuccess: setSuccessNote,
-        }),
+        }) : h('p', { className: 'hive-formNote' }, '请先打开主会话，再查看该工作区的子智能体会话。'),
         task.submission
           ? h(
               'section',
@@ -4011,6 +4013,7 @@ window.__ModuleLoader__.load({
 
     function FlowSwarmDialog({ flow, snapshot, call, notify, onClose, startSession, getWorkspaceId, openSession, getCurrentSessionId }) {
       const [prompt, setPrompt] = useState(() => buildFlowDispatchPrompt(flow, snapshot));
+      const [sessionId] = useState(() => getCurrentSessionId?.());
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const requestIdRef = useRef(null);
@@ -4021,9 +4024,12 @@ window.__ModuleLoader__.load({
         if (!requestIdRef.current) requestIdRef.current = uid();
         setBusy(true);
         setError('');
-        const sessionId = typeof getCurrentSessionId === 'function' ? getCurrentSessionId() : undefined;
-        const payload = { id: flow.id, prompt };
-        if (sessionId) payload.sessionId = sessionId;
+        if (!sessionId || sessionId !== getCurrentSessionId?.()) {
+          setBusy(false);
+          setError('主会话未选择或已切换，请重新打开派发窗口。');
+          return;
+        }
+        const payload = { id: flow.id, prompt, sessionId };
         const result = await call('flow.confirm', payload, requestIdRef.current);
         setBusy(false);
         if (!result.ok) {
@@ -4062,10 +4068,11 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'hive-btn hive-btn--ghost', onClick: openFreshSession, disabled: busy }, '改在新会话中开启'),
             h('span', { className: 'hive-spacer' }),
             h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
-            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: confirm, disabled: busy }, busy ? '派发中…' : '开启蜂群模式并派发'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: confirm, disabled: busy || !sessionId || !prompt.trim() }, busy ? '派发中…' : '开启蜂群模式并派发'),
           ),
         },
         h(FormError, { message: error }),
+        h('p', { className: 'hive-formNote' }, sessionId ? `目标会话：${sessionId}` : '未选中主会话，请先打开主会话，或改在新会话中开启。'),
         h('p', { className: 'hive-formNote' }, '包含 ' + members.length + ' 个任务，主对话收到的提示词如下，可先按需要修改。'),
         h(
           'div',
@@ -4820,6 +4827,7 @@ window.__ModuleLoader__.load({
         });
       } else if (dialog?.kind === 'task-detail') {
         dialogNode = h(TaskDetailDialog, {
+          rootSessionId: getCurrentSessionId?.(),
           taskId: dialog.taskId,
           snapshot: data,
           call,
@@ -5020,7 +5028,7 @@ window.__ModuleLoader__.load({
       outline: 2px solid var(--hive-focus);
       outline-offset: 2px;
     }
-    .hive-shell { min-height: 100%; display: flex; flex-direction: column; }
+    .hive-shell { min-height: 100%; display: flex; flex-direction: column; container-type: inline-size; }
     .hive-spacer { flex: 1 1 auto; min-width: 4px; }
     .hive-muted { color: var(--hive-muted); }
     .hive-mono { font-family: Consolas, "SFMono-Regular", monospace; font-size: 12px; letter-spacing: -.1px; }
@@ -5028,7 +5036,7 @@ window.__ModuleLoader__.load({
     /* top bar */
     .hive-topbar {
       position: sticky; top: 0; z-index: 20; flex: none;
-      display: flex; align-items: center; gap: 26px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 26px;
       min-height: 62px; padding: 0 32px;
       background: var(--hive-bg); border-bottom: 1px solid var(--hive-line);
     }
@@ -5036,14 +5044,14 @@ window.__ModuleLoader__.load({
     .hive-brand .hive-mark { color: var(--hive-ink-lit); }
     .hive-brandName { font-size: 24px; font-weight: 700; letter-spacing: -1.1px; line-height: 1; }
     .hive-brandSub { margin-left: 4px; font-size: 12px; color: var(--hive-muted); white-space: nowrap; }
-    .hive-nav { display: flex; align-self: stretch; align-items: stretch; gap: 24px; min-width: 0; }
+    .hive-nav { display: flex; flex: none; align-self: stretch; align-items: stretch; gap: 24px; }
     .hive-nav button {
       border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent;
       padding: 0 2px; color: var(--hive-muted); font-size: 14px; cursor: pointer; white-space: nowrap;
     }
     .hive-nav button:hover { color: var(--hive-text); }
     .hive-nav button.is-on { color: var(--hive-ink-lit); border-bottom-color: var(--hive-ink); font-weight: 650; }
-    .hive-navRight { margin-left: auto; display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hive-navRight { margin-left: auto; display: flex; flex: none; align-items: center; gap: 10px; }
     .hive-chip {
       display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
       border: 1px solid var(--hive-line); border-radius: 999px; background: var(--hive-surface);
@@ -5368,7 +5376,7 @@ window.__ModuleLoader__.load({
     .hive-expertEvents p { margin: 0 !important; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--hive-muted); font-size: 12px; line-height: 1.6; }
     .hive-note { margin-top: 10px; color: var(--hive-muted); font-size: 12px; }
     .hive-agentPrompt--empty { color: var(--hive-muted); font-style: italic; }
-    @media (max-width: 1100px) {
+    @container (max-width: 1100px) {
       .hive-builtinGrid { grid-template-columns: 1fr; }
       .hive-truthGrid { grid-template-columns: 1fr; }
     }
@@ -5518,19 +5526,21 @@ window.__ModuleLoader__.load({
     .hive-bootText { color: var(--hive-muted); font-size: 13px; }
     .hive-bootError { max-width: 520px; color: var(--hive-danger); font-size: 13px; line-height: 1.7; }
 
-    @media (max-width: 1180px) {
+    @container (max-width: 1180px) {
       .hive-agents { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .hive-overview { gap: 3%; }
       .hive-progressBox { width: 30%; }
       .hive-metrics { gap: 3vw; padding-left: 3%; }
     }
-    @media (max-width: 1060px) {
+    @container (max-width: 1320px) {
       .hive-topbar { flex-wrap: wrap; min-height: 0; padding: 10px 22px; gap: 8px 16px; }
       .hive-nav { order: 3; flex: 0 0 100%; height: 34px; gap: 22px; }
+    }
+    @container (max-width: 1060px) {
       .hive-content { padding: 22px 22px 44px; }
       .hive-board { grid-template-columns: repeat(4, minmax(232px, 1fr)); overflow-x: auto; padding-bottom: 8px; }
     }
-    @media (max-width: 820px) {
+    @container (max-width: 820px) {
       .hive-brandSub { display: none; }
       .hive-syncLabel { display: none; }
       .hive-overview { display: block; padding: 22px 24px; }
@@ -5544,9 +5554,11 @@ window.__ModuleLoader__.load({
       .hive-detailTop { display: block; }
       .hive-detailBadges { justify-content: flex-start; margin-top: 8px; }
     }
-    @media (max-width: 640px) {
+    @container (max-width: 640px) {
       .hive-content { padding: 18px 14px 40px; }
       .hive-topbar { padding: 9px 14px; }
+      .hive-nav { flex-wrap: wrap; height: auto; row-gap: 0; column-gap: 18px; }
+      .hive-nav button { padding: 6px 2px; }
       .hive-navRight { gap: 6px; }
       .hive-chip { display: none; }
       .hive-pageHead h1 { font-size: 22px; }
@@ -5617,8 +5629,9 @@ window.__ModuleLoader__.load({
             try {
               const selection = workspace.selection;
               const snapshot = selection && typeof selection.getSnapshot === 'function' ? selection.getSnapshot() : null;
-              if (snapshot && snapshot.sessionId) return snapshot.sessionId;
-              if (workspace.mainReference && workspace.mainReference.sessionId) return workspace.mainReference.sessionId;
+              if (snapshot?.subagentAddress) return undefined;
+              const id = snapshot?.sessionId;
+              if (id && id === workspace.mainReference?.sessionId) return id;
             } catch {
               // Fall through to undefined when the workspace service shape differs.
             }

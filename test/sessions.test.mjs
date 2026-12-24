@@ -93,7 +93,7 @@ function fakeQuery() {
 test('listSubagentSessions returns only real subagent rows with linked/matched hints', async () => {
   const query = fakeQuery();
   const task = { id: 'H-122', title: '回归测试注册流程', sessionIds: ['sub-2'] };
-  const result = await listSubagentSessions(query, task);
+  const result = await listSubagentSessions(query, task, 'c:\\WORKSPACE\\');
   assert.equal(result.available, true);
   assert.equal(result.totalSubagentSessions, 2);
   assert.equal(result.items.length, 2);
@@ -133,14 +133,26 @@ test('transcriptFromSnapshot keeps visible chat and tool data but never reasonin
   assert.ok(!JSON.stringify(transcript).includes('系统提醒'));
 });
 
+test('foreign or unscoped sessions cannot bypass workspace filtering through links or direct reads', async () => {
+  const query = fakeQuery();
+  const result = await listSubagentSessions(query, { sessionIds: ['sub-1'] }, 'C:/workspace-other');
+  assert.deepEqual(result.items, []);
+  assert.equal(result.totalSubagentSessions, 0);
+  assert.deepEqual(query.reads, []);
+  await assert.rejects(readSubagentTranscript(query, 'sub-1', 'C:/other'), { code: 'NOT_FOUND' });
+  await assert.rejects(requireSubagentSession(query, 'sub-1'), { code: 'VALIDATION' });
+  query.readSession = async (id) => ({ session: { id, origin: 'subagent' }, events: [] });
+  assert.deepEqual((await listSubagentSessions(query, {}, 'C:/workspace')).items, []);
+});
+
 test('readSubagentTranscript rejects main sessions and missing sessions', async () => {
   const query = fakeQuery();
   await assert.rejects(
-    () => requireSubagentSession(query, 'main-1'),
+    () => requireSubagentSession(query, 'main-1', 'C:/workspace'),
     (error) => error instanceof HiveError && error.code === 'VALIDATION',
   );
   await assert.rejects(
-    () => requireSubagentSession(query, 'missing'),
+    () => requireSubagentSession(query, 'missing', 'C:/workspace'),
     (error) => error instanceof HiveError && error.code === 'NOT_FOUND',
   );
   await assert.rejects(
@@ -148,10 +160,10 @@ test('readSubagentTranscript rejects main sessions and missing sessions', async 
     (error) => error instanceof HiveError && error.code === 'SESSION_UNAVAILABLE',
   );
   await assert.rejects(
-    () => readSubagentTranscript(query, 'main-1'),
+    () => readSubagentTranscript(query, 'main-1', 'C:/workspace'),
     (error) => error instanceof HiveError && error.code === 'VALIDATION',
   );
-  const transcript = await readSubagentTranscript(query, 'sub-1');
+  const transcript = await readSubagentTranscript(query, 'sub-1', 'C:/workspace');
   assert.equal(transcript.title, '回归测试审查');
   assert.equal(transcript.messages.length, 3);
 });

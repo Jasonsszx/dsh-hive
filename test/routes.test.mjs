@@ -24,6 +24,7 @@ function setup() {
       cwd: 'C:/workspace', parentSession: 'main-1', delegationDepth: 1,
     },
     'main-1': { id: 'main-1', createdAt: 1797848000000, cwd: 'C:/workspace' },
+    other: { id: 'other', origin: 'subagent', cwd: 'C:/workspace-other' },
   };
   const subagentEvents = [
     { type: 'subagent/descriptor', seq: 0, time: 1797848444000, data: { label: '回归测试子智能体' } },
@@ -60,6 +61,7 @@ function setup() {
     get(name) {
       if (name === 'webServer') return webServer;
       if (name === 'sessionQuery') return sessionQuery;
+      if (name === 'agents') return { get: (id) => id === 'main-1' ? { session: { header: headers[id] } } : undefined };
       return undefined;
     },
     logger: { warn() {} },
@@ -168,18 +170,25 @@ test('action route rejects cross-site writes and invalid JSON, then applies a va
     const taskBeforeLink = t.store.snapshot().tasks.find((item) => item.id === 'H-122');
     const badLink = await post({
       type: 'task.linkSession',
-      payload: { id: 'H-122', sessionId: 'main-1', sessionTitle: '根会话', expectedVersion: taskBeforeLink.version },
+      payload: { id: 'H-122', rootSessionId: 'main-1', sessionId: 'main-1', sessionTitle: '根会话', expectedVersion: taskBeforeLink.version },
       requestId: 'route-link-bad',
     });
     assert.equal(badLink.status, 400, 'a root session cannot be linked');
+    const foreign = await post({ type: 'task.linkSession', payload: {
+      id: 'H-122', rootSessionId: 'main-1', sessionId: 'other', expectedVersion: taskBeforeLink.version,
+    } });
+    assert.equal(foreign.status, 404);
     const goodLink = await post({
       type: 'task.linkSession',
-      payload: { id: 'H-122', sessionId: 'sub-1', sessionTitle: '回归测试审查', expectedVersion: taskBeforeLink.version },
+      payload: { id: 'H-122', rootSessionId: 'main-1', sessionId: 'sub-1', sessionTitle: '回归测试审查', expectedVersion: taskBeforeLink.version },
       requestId: 'route-link-good',
     });
     assert.equal(goodLink.status, 200);
     const goodLinkBody = await goodLink.json();
-    assert.deepEqual(goodLinkBody.value.task.sessionIds, ['sub-1']);
+    assert.deepEqual(t.store.getTaskDetail('H-122').task.sessionIds, ['sub-1']);
+    assert.doesNotMatch(JSON.stringify(goodLinkBody), /sub-1|回归测试审查/);
+    const detail = await t.routes.get('/__dsh-hive/task').resource(new Request('http://hive.test/__dsh-hive/task?id=H-122'));
+    assert.doesNotMatch(await detail.text(), /sub-1|回归测试审查/);
 
     const wrongMethod = await fetch(base, { method: 'GET', headers: { 'x-dsh-hive-request': '1' } });
     assert.equal(wrongMethod.status, 405);
@@ -202,7 +211,8 @@ test('subagent session routes expose only real subagent conversations without re
   try {
     const listRoute = t.routes.get('/__dsh-hive/subagents');
     assert.equal(listRoute.auth, 'required');
-    const listResponse = await listRoute.resource(new Request('http://hive.test/__dsh-hive/subagents?taskId=H-122'));
+    assert.equal((await listRoute.resource(new Request('http://hive.test/__dsh-hive/subagents?taskId=H-122'))).status, 400);
+    const listResponse = await listRoute.resource(new Request('http://hive.test/__dsh-hive/subagents?taskId=H-122&rootSessionId=main-1'));
     assert.equal(listResponse.status, 200);
     const listBody = await listResponse.json();
     assert.equal(listBody.value.available, true);
@@ -215,15 +225,17 @@ test('subagent session routes expose only real subagent conversations without re
 
     const sessionRoute = t.routes.get('/__dsh-hive/session');
     assert.equal(sessionRoute.auth, 'required');
-    const sessionResponse = await sessionRoute.resource(new Request('http://hive.test/__dsh-hive/session?id=sub-1'));
+    const sessionResponse = await sessionRoute.resource(new Request('http://hive.test/__dsh-hive/session?id=sub-1&rootSessionId=main-1'));
     assert.equal(sessionResponse.status, 200);
     const sessionBody = await sessionResponse.json();
     assert.ok(sessionBody.value.messages.some((message) => message.role === 'user'));
     assert.ok(sessionBody.value.messages.some((message) => message.role === 'assistant' && message.text === '正在读取测试。'));
     assert.ok(sessionBody.value.messages.some((message) => message.role === 'tool' && message.name === 'read_file'));
     assert.ok(!JSON.stringify(sessionBody).includes('隐藏推理'));
-    assert.equal((await sessionRoute.resource(new Request('http://hive.test/__dsh-hive/session?id=main-1'))).status, 400);
-    assert.equal((await sessionRoute.resource(new Request('http://hive.test/__dsh-hive/session?id=missing'))).status, 404);
+    assert.equal((await sessionRoute.resource(new Request('http://hive.test/__dsh-hive/session?id=main-1&rootSessionId=main-1'))).status, 400);
+    for (const id of ['missing', 'other']) {
+      assert.equal((await sessionRoute.resource(new Request(`http://hive.test/__dsh-hive/session?id=${id}&rootSessionId=main-1`))).status, 404);
+    }
     assert.equal((await sessionRoute.resource(new Request('http://hive.test/__dsh-hive/session'))).status, 400);
   } finally {
     t.dispose();
@@ -281,7 +293,9 @@ test('flow actions and flow.confirm go through the HTTP action route, enabling D
       if (name === 'sessions') return { async flush() {} };
       if (name === 'sessionController') {
         return {
-          async prompt(request) {
+          async prompt(request, signal) {
+            signal.throwIfAborted();
+            assert.equal(request.requestId, 'hive-swarm-flow-route-2');
             calls.prompts += 1;
             assert.equal(request.sessionId, 'main-1');
             assert.equal(request.content[0].type, 'text');
@@ -335,16 +349,24 @@ test('flow actions and flow.confirm go through the HTTP action route, enabling D
     assert.equal(missingSession.status, 409);
     assert.equal((await missingSession.json()).code, 'SESSION_UNAVAILABLE');
 
-    // Without a sessionId the route falls back to the only live agent.
+    // Even a single live agent is not a safe default.
     const noSessionId = await post({
       type: 'flow.confirm',
       payload: { id: flow.id, prompt: '请用蜂群模式处理这条任务流' },
       requestId: 'flow-route-4',
     });
-    assert.equal(noSessionId.status, 200);
-    assert.equal((await noSessionId.json()).value.flow.status, 'hive');
-    assert.equal(calls.setEnabled, 2);
-    assert.equal(calls.prompts, 2);
+    assert.equal(noSessionId.status, 400);
+    const payload = { id: flow.id, prompt: '请用蜂群模式处理这条任务流', sessionId: 'main-1' };
+    const dispatch = (requestId, changes) => post({ type: 'flow.confirm', requestId, payload: { ...payload, ...changes } });
+    assert.deepEqual(await (await dispatch('flow-route-2')).json(), confirmed);
+    assert.equal((await dispatch('flow-route-2', { prompt: 'changed' })).status, 409);
+    assert.equal((await dispatch('flow-route-1')).status, 409);
+    assert.equal((await dispatch('bad-flow', { id: 'missing' })).status, 400);
+    assert.equal((await dispatch('empty-flow', { id: '' })).status, 400);
+    assert.equal((await dispatch(undefined)).status, 400);
+    fakeAgent.session.header.origin = 'subagent';
+    assert.equal((await dispatch('wrong-target')).status, 409);
+    assert.deepEqual(calls, { setEnabled: 1, prompts: 1 });
   } finally {
     await new Promise((resolve) => server.close(resolve));
     dispose();
