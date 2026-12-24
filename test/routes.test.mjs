@@ -205,7 +205,7 @@ test('action route rejects cross-site writes and invalid JSON, then applies a va
 
 test('disposing the plugin unregisters all routes', () => {
   const t = setup();
-  assert.equal(t.routes.size, 8);
+  assert.equal(t.routes.size, 9);
   t.dispose();
   assert.equal(t.routes.size, 0);
   fs.rmSync(t.dir, { recursive: true, force: true });

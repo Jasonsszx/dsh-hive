@@ -44,7 +44,8 @@ test('seed snapshot matches the prototype totals', () => {
     assert.equal(snap.tasks[0].status, 'pending');
     assert.equal(snap.tasks.find((task) => task.id === 'H-125').claimedBy, 'agt_atlas');
     assert.ok(snap.tasks.some((task) => task.latestSubmission?.text.includes('800 次')));
-    assert.equal(snap.catalogs.skills.length, 5);
+    assert.deepEqual(snap.catalogs.skills, []);
+    assert.equal(snap.catalogs.legacySkills.length, 5);
   } finally {
     t.close();
   }

@@ -33,7 +33,7 @@ export function apply(ctx, config = {}) {
 
   ctx.inject(['webServer'], (webCtx) => {
     webCtx.effect(
-      () => registerHiveRoutes(webCtx, store),
+      () => registerHiveRoutes(webCtx, store, { extra: config.skillDirs }),
       'dsh-hive: /__dsh-hive snapshot, task and action routes',
     );
   });

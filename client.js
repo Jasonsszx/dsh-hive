@@ -24,6 +24,7 @@ window.__ModuleLoader__.load({
     };
     const FLOW_COLOR_NAMES = { emerald: '翠绿', sky: '天蓝', amber: '琥珀', violet: '紫罗兰', rose: '玫红', teal: '青碧' };
     const SNAPSHOT_URL = '/__dsh-hive/snapshot';
+    const SKILLS_URL = '/__dsh-hive/skills';
     const TASK_URL = '/__dsh-hive/task';
     const AGENT_URL = '/__dsh-hive/agent';
     const SUBAGENTS_URL = '/__dsh-hive/subagents';
@@ -122,7 +123,7 @@ window.__ModuleLoader__.load({
       const catalog = catalogs?.[group] || [];
       const chosen = (agent?.[group] || []).map((id) => catalog.find((entry) => entry.id === id)).filter(Boolean);
       if (chosen.length === 0) return '无';
-      return chosen.map((entry) => `${entry.name} v${entry.version}：${entry.description}`).join('\n');
+      return chosen.map((entry) => `${entry.name}${entry.version ? ' v' + entry.version : ''}：${entry.description}`).join('\n');
     }
 
     // ---------------------------------------------------------------- icons
@@ -686,6 +687,7 @@ window.__ModuleLoader__.load({
       const [errorTaskIds, setErrorTaskIds] = useState(null);
       const [confirmDelete, setConfirmDelete] = useState(false);
       const [section, setSection] = useState('basic');
+      const [skillQuery, setSkillQuery] = useState('');
       const [templateDialog, setTemplateDialog] = useState(false);
       const versionRef = useRef(stored ? stored.version : null);
       const requestIdRef = useRef(null);
@@ -936,6 +938,10 @@ window.__ModuleLoader__.load({
         ),
       );
 
+      const skillOptions = [
+        ...form.skills.filter((id) => !catalogs.skills.some((item) => item.id === id)).map((id) => missingSkill(id, catalogs)),
+        ...catalogs.skills,
+      ].filter((item) => matchesSkill(item, skillQuery.trim().toLowerCase()));
       const abilitiesSection = h(
         Fragment,
         null,
@@ -948,25 +954,29 @@ window.__ModuleLoader__.load({
               { className: 'hive-capHead' },
               h('b', null, group.title),
               h('small', null, group.hint),
-              h('small', { className: 'hive-capCount' }, `已选 ${form[group.key].length} / ${(catalogs[group.key] || []).length}`),
+              h('small', { className: 'hive-capCount' }, `已选 ${form[group.key].length}`),
             ),
+            group.key === 'skills' ? h('input', { className: 'hive-input', type: 'search', value: skillQuery,
+              placeholder: '搜索技能名称、描述或来源', 'aria-label': '搜索可绑定技能', onChange: e => setSkillQuery(e.target.value) }) : null,
+            group.key === 'skills' && !skillOptions.length ? h('p', { className: 'hive-formNote' }, '暂无匹配技能，请在 Skill 中心刷新。') : null,
             h(
               'div',
-              { className: 'hive-picks' },
-              (catalogs[group.key] || []).map((entry) =>
+              { className: group.key === 'skills' ? 'hive-picks hive-skillPicks' : 'hive-picks' },
+              (group.key === 'skills' ? skillOptions : catalogs[group.key] || []).map((entry) =>
                 h(
                   'label',
                   {
                     key: entry.id,
                     className: 'hive-pick',
-                    title: `${entry.description} · v${entry.version}`,
+                    title: [entry.description, entry.path, entry.modelInvocable === false && '不允许模型调用'].filter(Boolean).join('\n'),
                   },
                   h('input', {
                     type: 'checkbox',
                     checked: form[group.key].includes(entry.id),
+                    disabled: entry.modelInvocable === false && !form[group.key].includes(entry.id),
                     onChange: () => toggleCapability(group.key, entry.id),
                   }),
-                  h('span', null, entry.name),
+                  h('span', null, entry.name, group.key === 'skills' ? ` · ${skillLabel(entry)}${entry.modelInvocable === false ? '（仅查看）' : ''}` : ''),
                 ),
               ),
             ),
@@ -1212,7 +1222,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------- resource centers
 
     const SKILL_CREATE_PROMPT = [
-      '请在当前 DSH 工作区的 skills 目录下新建一个 Skill：',
+      '请在当前 DSH 项目的 .dsh/skills 目录下新建一个 Skill：',
       '',
       '1. 先确定 skill 的 name（短横线命名，如 code-review）、when（什么时候用）、description（做什么）。',
       '2. 创建目录 <skill-name>/SKILL.md，frontmatter 包含 name、description、when 三个字段，正文写清楚工作流程、输出格式与约束。',
@@ -1886,19 +1896,130 @@ window.__ModuleLoader__.load({
     }
 
 
-    function ResourceCenter({ kind, snapshot, query = '', call, notify, openSession, startSession, getWorkspaceId }) {
+    function missingSkill(id, catalogs) {
+      const legacy = catalogs.legacySkills?.find((entry) => entry.id === id);
+      return legacy ? { ...legacy, source: '旧版示例' } : { id, name: id, source: '当前不可用' };
+    }
+
+    function skillSources(item) {
+      return item.sources || [item.source || '手动导入'];
+    }
+
+    function skillLabel(item) {
+      return [...skillSources(item), item.variant].filter(Boolean).join(' · ');
+    }
+
+    function matchesSkill(item, needle) {
+      return !needle || [item.name, item.id, item.description, item.when, item.path, ...skillSources(item)].join(' ').toLowerCase().includes(needle);
+    }
+
+    async function readSkills(rootSessionId, params, signal) {
+      const query = Object.entries({ ...params, rootSessionId }).filter(([, value]) => value)
+        .map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join('&');
+      const response = await fetch(`${SKILLS_URL}?${query}`, { credentials: 'same-origin', cache: 'no-store', signal });
+      const body = await response.json();
+      if (!response.ok || !body.ok) throw new Error(body.error || '无法读取技能，请刷新重试。');
+      return body.value;
+    }
+
+    function SkillPreview({ item, rootSessionId, onClose }) {
+      const [content, setContent] = useState(null);
+      const [error, setError] = useState('');
+      useEffect(() => {
+        const controller = new AbortController();
+        readSkills(rootSessionId, { id: item.id }, controller.signal)
+          .then(result => setContent(result.content))
+          .catch(err => { if (!controller.signal.aborted) setError(err.message); });
+        return () => controller.abort();
+      }, [item.id, rootSessionId]);
+      return h(Dialog, { title: item.name, subtitle: skillSources(item).join(' · '), wide: true, onClose },
+        item.path ? h('p', { className: 'hive-mono hive-skillPath' }, item.path) : null,
+        h('p', { className: 'hive-formNote' }, item.modelInvocable === false ? '此技能禁止模型调用，仅供查看。' : item.registered
+          ? '已在 DSH 注册，可在 Agent 中心绑定。' : '本地文件，未注册为 DSH 技能。绑定后派发会引用此文件，不会自动安装依赖。'),
+        error ? h(FormError, { message: error }) : h('pre', { className: 'hive-skillBody' }, content ?? '正在读取技能…'));
+    }
+
+    // Classify the display only. A strong name match takes precedence over incidental
+    // keywords in a long description, and no category is written back to the skill.
+    const SKILL_CATEGORIES = [
+      ['模板素材', /artifact-template|template-creator|模板素材/i],
+      ['金融投研', /stock|equity|invest|bank|financial|finance|valuation|portfolio|tushare|csmar|securities|earnings|fixed-income|bond-|\b(?:dcf|lbo|fsi|fx|dd|cim|ic|deal|swap|merger|funding|comps|option|returns)\b|asset-allocation|catalyst|three-statement|3-statements|macro-rates|tax-loss|thesis-tracker|sector-overview|initiating-coverage|long-short|金融|投资|股票|证券|财报|基金|银行|估值|投研/i],
+      ['协作沟通', /notion|wecom|weixinpay|meeting|schedule|organize-space|maintain-space|page-comments|协作|会议|企业微信|日程/i],
+      ['办公文档', /office|docx|documents?|pdf|pptx?|presentations?|excel|xlsx|sheetagent|spreadsheet|sheet-generation|tencent-.*docs|tdoc|typeset|format-extract|xmind|slides|办公|文档|表格|幻灯片|排版/i],
+      ['设计影音', /design|ardot|miora|image|video|poster|audio|multimodal|\bpets?\b|visualize|shared-styles|设计|图像|图片|视频|音频|海报|绘图/i],
+      ['开发测试', /code-review|debug|testing|test-driven|development|frontend|python|react|shadcn|supabase|postgres|stripe|playwright|git-|html|\bsites\b|cloud-service|openai-docs|代码|开发|调试|测试|编程|前端|后端/i],
+      ['写作研究', /writer|writing|paper|compose|report|blog|poetry|research|memorandum|memo-builder|contract|write-page|写作|撰写|研究|调研|报告|论文|文案|合同/i],
+      ['数据分析', /data-|analysis|analytics|dashboard|statistics|dataset|\bsql\b|数据|统计|可视化|分析/i],
+      ['智能体工具', /skill|plugin|agent|browser|superpowers|brainstorming|\bplans\b|computer-use|connector|\bdsh\b|智能体|插件|技能|自动化|浏览器/i],
+    ];
+
+    function skillCategory(entry) {
+      const match = text => SKILL_CATEGORIES.find(([, pattern]) => pattern.test(text))?.[0];
+      return match(entry.name) || match(`${entry.when || ''} ${entry.description || ''}`) || '其他';
+    }
+
+    function skillPage(catalog, { source, needle, category, page, size }) {
+      const counts = new Map(['全部', ...SKILL_CATEGORIES.map(([name]) => name), '其他'].map(name => [name, 0]));
+      const filtered = [];
+      for (const entry of catalog) {
+        if (source && !skillSources(entry).includes(source)) continue;
+        const group = skillCategory(entry);
+        if (!group.includes(needle) && !matchesSkill(entry, needle)) continue;
+        counts.set('全部', counts.get('全部') + 1);
+        counts.set(group, counts.get(group) + 1);
+        if (category === '全部' || category === group) filtered.push(entry);
+      }
+      const total = filtered.length;
+      const pages = Math.max(1, Math.ceil(total / size));
+      const current = Math.max(1, Math.min(page, pages));
+      const start = (current - 1) * size;
+      return { counts, total, pages, current, start, items: filtered.slice(start, start + size) };
+    }
+
+    function SkillPager({ view, onPage }) {
+      const { current, pages } = view;
+      if (pages <= 1) return null;
+      const numbers = [];
+      for (let i = 1; i <= pages; i++) {
+        if (pages <= 7 || i === 1 || i === pages || Math.abs(i - current) <= 1) numbers.push(i);
+        else if (numbers.at(-1) !== null) numbers.push(null);
+      }
+      return h('nav', { className: 'hive-skillPager', 'aria-label': '技能分页' },
+        h('button', { type: 'button', className: 'hive-btn hive-btn--sm', disabled: current === 1, onClick: () => onPage(current - 1) }, '上一页'),
+        numbers.map((number, i) => number === null ? h('span', { key: `gap-${i}`, 'aria-hidden': true }, '…') :
+          h('button', { key: number, type: 'button', className: `hive-btn hive-btn--sm${current === number ? ' hive-btn--primary' : ''}`,
+            'aria-label': `第 ${number} 页`, 'aria-current': number === current ? 'page' : undefined, onClick: () => onPage(number) }, number)),
+        h('button', { type: 'button', className: 'hive-btn hive-btn--sm', disabled: current === pages, onClick: () => onPage(current + 1) }, '下一页'));
+    }
+
+    function ResourceCenter({ kind, snapshot, query = '', call, notify, startSession, getWorkspaceId, discovery, reloadSkills, setQuery }) {
       const isSkill = kind === 'skill';
       const label = isSkill ? 'Skill' : 'MCP';
       const catalog = (isSkill ? snapshot.catalogs.skills : snapshot.catalogs.mcps) || [];
       const all = (snapshot.agents || []).filter((agent) => !agent.deleted);
       const needle = query.trim().toLowerCase();
-      const items = catalog.filter((entry) => {
-        if (!needle) return true;
-        return [entry.name, entry.id, entry.description, entry.when].filter(Boolean).join(' ').toLowerCase().includes(needle);
-      });
+      const [source, setSource] = useState('');
+      const [category, setCategory] = useState('全部');
+      const [size, setSize] = useState(12);
+      const [page, setPage] = useState(1);
+      const summary = useRef(null);
+      const focusResults = useRef(false);
+      const sources = isSkill ? [...new Set(catalog.flatMap(skillSources))].sort() : [];
+      const view = useMemo(() => isSkill ? skillPage(catalog, { source, needle, category, page, size }) : null,
+        [isSkill, catalog, source, needle, category, page, size]);
+      const items = isSkill ? view.items : catalog.filter(entry => matchesSkill(entry, needle));
+      useEffect(() => setPage(1), [needle, source, category, size]);
+      useEffect(() => { if (view) setPage(previous => Math.min(previous, view.pages)); }, [view?.pages]);
+      useEffect(() => {
+        if (!focusResults.current) return;
+        focusResults.current = false;
+        summary.current?.focus({ preventScroll: true });
+        summary.current?.closest('.hive-root')?.scrollTo({ top: 0 });
+      }, [page]);
+      useEffect(() => { if (source && !sources.includes(source)) setSource(''); }, [source, catalog]);
       const [dialog, setDialog] = useState(null);
       const usedBy = (entry) =>
-        all.filter((agent) => (isSkill ? agent.skills : agent.mcps || []).includes(entry.id));
+        all.filter((agent) => ((isSkill ? agent.skills : agent.mcps) || []).includes(entry.id));
 
       function startNewSkill() {
         if (typeof startSession !== 'function') {
@@ -1919,11 +2040,14 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'hive-tools' },
-          h(
-            'span',
-            { className: 'hive-count', title: `${label} 总数` },
-            `${items.length} / ${catalog.length} 个 ${label}`,
-          ),
+          isSkill ? h('span', { className: 'hive-searchWrap hive-skillSearch' }, h(SearchIcon),
+            h('input', { type: 'search', className: 'hive-input hive-search', value: query, 'aria-label': '搜索 Skill',
+              placeholder: '搜索技能名称、分类或描述', onChange: e => setQuery(e.target.value) }))
+            : h('span', { className: 'hive-count', title: `${label} 总数` }, `${items.length} / ${catalog.length} 个 ${label}`),
+          isSkill ? h('select', { className: 'hive-select', value: source, 'aria-label': '筛选技能来源', onChange: e => setSource(e.target.value) },
+            h('option', { value: '' }, '全部来源'), sources.map(value => h('option', { key: value, value }, value))) : null,
+          isSkill ? h('button', { type: 'button', className: 'hive-btn hive-btn--sm', disabled: discovery.loading, onClick: reloadSkills },
+            discovery.loading ? '扫描中…' : '刷新本机技能') : null,
           isSkill
             ? h(
                 'button',
@@ -1955,10 +2079,26 @@ window.__ModuleLoader__.load({
             isSkill ? '导入 Skill' : `新增 ${label}`,
           ),
         ),
-        items.length === 0
+        isSkill && discovery.warnings.length ? h('div', { className: 'hive-syncWarn', role: 'alert' }, discovery.warnings.join(' ')) : null,
+        isSkill ? h('div', { className: 'hive-skillFilters' },
+          h('div', { className: 'hive-catTabs', role: 'group', 'aria-label': '按用途筛选技能' },
+            [...view.counts].map(([name, count]) => h('button', { key: name, type: 'button',
+              className: category === name ? 'hive-catTab is-on' : 'hive-catTab', 'aria-pressed': category === name,
+              disabled: !count && name !== '全部' && name !== category, onClick: () => setCategory(name) },
+            name, h('span', { className: 'hive-count' }, count)))),
+          h('div', { className: 'hive-tools' },
+            h('span', { ref: summary, tabIndex: -1, className: 'hive-formNote', role: 'status' }, view.total ? `第 ${view.start + 1}–${view.start + items.length} 条，共 ${view.total} 条` : '暂无结果'),
+            (needle || source || category !== '全部') ? h('button', { type: 'button', className: 'hive-btn hive-btn--ghost hive-btn--sm',
+              onClick: () => { setCategory('全部'); setSource(''); setQuery(''); } }, '清空筛选') : null,
+            h('span', { className: 'hive-spacer' }),
+            h('select', { className: 'hive-select', value: size, 'aria-label': '每页技能数量', onChange: e => setSize(Number(e.target.value)) },
+              [12, 24, 48].map(n => h('option', { key: n, value: n }, `每页 ${n} 条`))),
+            view.pages > 1 ? h('select', { className: 'hive-select', value: view.current, 'aria-label': '跳转到技能页', onChange: e => setPage(Number(e.target.value)) },
+              Array.from({ length: view.pages }, (_, i) => h('option', { key: i, value: i + 1 }, `第 ${i + 1} / ${view.pages} 页`))) : null)) : null,
+        isSkill && discovery.loading && !items.length ? null : items.length === 0
           ? h(EmptyState, {
               title: `没有匹配的 ${label}`,
-              description: needle ? `搜索「${query.trim()}」没有找到匹配的 ${label}。` : `还没有配置 ${label}。`,
+              description: isSkill && catalog.length ? '请切换分类、来源或清空筛选。' : needle ? `搜索「${query.trim()}」没有找到匹配的 ${label}。` : `还没有配置 ${label}。`,
             })
           : h(
               'div',
@@ -1972,16 +2112,17 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'hive-resourceHead' },
                     h('h3', { className: 'hive-resourceName' }, entry.name),
-                    entry.version ? h('span', { className: 'hive-ver' }, `v${entry.version}`) : null,
+                    isSkill ? h('span', { className: 'hive-skillTag' }, skillCategory(entry)) : entry.version ? h('span', { className: 'hive-ver' }, `v${entry.version}`) : null,
                   ),
-                  h('code', { className: 'hive-mono hive-resourceId' }, entry.id),
+                  h('code', { className: 'hive-mono hive-resourceId', title: entry.path }, isSkill ? skillLabel(entry) : entry.id),
+                  entry.modelInvocable === false ? h('span', { className: 'hive-formNote' }, '仅查看 · 禁止模型调用') : null,
                   isSkill && entry.when
                     ? h('p', { className: 'hive-resourceWhen' }, h('b', null, 'when '), entry.when)
                     : null,
                   !isSkill && entry.type
                     ? h('p', { className: 'hive-resourceWhen' }, h('b', null, entry.type), entry.url ? entry.url : (entry.command ? entry.command : ''))
                     : null,
-                  h('p', { className: 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
+                  h('p', { className: isSkill && entry.source ? 'hive-resourceDesc hive-skillDesc' : 'hive-resourceDesc' }, entry.description || '（未填写描述）'),
                   isSkill && Array.isArray(entry.files) && entry.files.length > 0
                     ? h(
                         'div',
@@ -1995,7 +2136,7 @@ window.__ModuleLoader__.load({
                     'div',
                     { className: 'hive-resourceFoot' },
                     h('span', { className: 'hive-resourceUsage' }, `被 ${users.length} 个 Agent 使用`),
-                    h(
+                    isSkill && entry.source ? h('button', { type: 'button', className: 'hive-btn hive-btn--sm', onClick: () => setDialog({ kind: 'preview', item: entry }) }, '查看详情') : h(
                       'div',
                       { className: 'hive-resourceActions' },
                       h(
@@ -2005,7 +2146,7 @@ window.__ModuleLoader__.load({
                           className: 'hive-btn hive-btn--sm',
                           onClick: () => setDialog({ kind: 'edit', item: entry }),
                         },
-                        isSkill ? '编辑' : '编辑',
+                        '编辑',
                       ),
                       h(
                         'button',
@@ -2025,7 +2166,12 @@ window.__ModuleLoader__.load({
                 );
               }),
             ),
-        dialog
+        isSkill ? h(SkillPager, { view, onPage: number => {
+          if (number === view.current) return;
+          focusResults.current = true;
+          setPage(number);
+        } }) : null,
+        dialog?.kind === 'preview' ? h(SkillPreview, { item: dialog.item, rootSessionId: discovery.sessionId, onClose: () => setDialog(null) }) : dialog
           ? isSkill
             ? h(SkillImportDialog, {
                 item: dialog.kind === 'edit' ? dialog.item : null,
@@ -2276,10 +2422,10 @@ window.__ModuleLoader__.load({
           : null;
       const capabilityChips = (group) =>
         (agent[group] || [])
-          .map((id) => (catalogs[group] || []).find((entry) => entry.id === id))
+          .map((id) => (catalogs[group] || []).find((entry) => entry.id === id) || (group === 'skills' && missingSkill(id, catalogs)))
           .filter(Boolean)
           .map((entry) =>
-            h('span', { key: entry.id, title: entry.description }, `${entry.name} v${entry.version}`),
+            h('span', { key: entry.id, title: entry.description }, entry.name, group === 'skills' ? ` · ${skillLabel(entry)}` : entry.version ? ` v${entry.version}` : ''),
           );
       const knowledgeItems = Array.isArray(agent.knowledgeItems) ? agent.knowledgeItems : [];
 
@@ -4019,7 +4165,10 @@ window.__ModuleLoader__.load({
     }
 
     function FlowSwarmDialog({ flow, snapshot, call, notify, onClose, startSession, getWorkspaceId, openSession, getCurrentSessionId }) {
-      const [prompt, setPrompt] = useState(() => buildFlowDispatchPrompt(flow, snapshot));
+      const [missing] = useState(() => new Set());
+      const [prompt, setPrompt] = useState(() => buildFlowDispatchPrompt(flow, snapshot, missing));
+      const [skip, setSkip] = useState(false);
+      const needsConfirmation = missing.size > 0 && !skip;
       const [sessionId] = useState(() => getCurrentSessionId?.());
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
@@ -4072,14 +4221,16 @@ window.__ModuleLoader__.load({
           footer: h(
             Fragment,
             null,
-            h('button', { type: 'button', className: 'hive-btn hive-btn--ghost', onClick: openFreshSession, disabled: busy }, '改在新会话中开启'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--ghost', onClick: openFreshSession, disabled: busy || needsConfirmation }, '改在新会话中开启'),
             h('span', { className: 'hive-spacer' }),
             h('button', { type: 'button', className: 'hive-btn', onClick: onClose, disabled: busy }, '取消'),
-            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: confirm, disabled: busy || !sessionId || !prompt.trim() }, busy ? '派发中…' : '开启蜂群模式并派发'),
+            h('button', { type: 'button', className: 'hive-btn hive-btn--primary', onClick: confirm, disabled: busy || needsConfirmation || !sessionId || !prompt.trim() }, busy ? '派发中…' : '开启蜂群模式并派发'),
           ),
         },
         h(FormError, { message: error }),
         h('p', { className: 'hive-formNote' }, sessionId ? `目标会话：${sessionId}` : '未选中主会话，请先打开主会话，或改在新会话中开启。'),
+        missing.size ? h('label', { className: 'hive-syncWarn' }, h('input', { type: 'checkbox', checked: skip, onChange: e => setSkip(e.target.checked) }),
+          `以下技能不可用或禁止调用：${[...missing].join('、')}。可返回 Skill 中心刷新，或勾选以跳过。`) : null,
         h('p', { className: 'hive-formNote' }, '包含 ' + members.length + ' 个任务，主对话收到的提示词如下，可先按需要修改。'),
         h(
           'div',
@@ -4096,7 +4247,7 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function buildFlowDispatchPrompt(flow, snapshot) {
+    function buildFlowDispatchPrompt(flow, snapshot, missing = new Set()) {
       const tasks = (snapshot.tasks || []).filter((task) => task.flowId === flow.id);
       const lines = [
         '请以蜂群模式处理这条任务流「' + flow.name + '」，把下面的任务登记到蜂群协作台，并交给蜂群里的智能体认领执行：',
@@ -4106,6 +4257,17 @@ window.__ModuleLoader__.load({
         const deps = (task.dependsOn || []).filter(Boolean);
         const depText = deps.length ? '（依赖：' + deps.join('、') + '）' : '';
         lines.push((index + 1) + '. ' + task.id + ' ' + task.title + depText + '——' + task.description);
+        if (!task.claimedBy || task.status === 'accepted') return;
+        const ids = task.claimedSkillIds || snapshot.agents?.find(agent => agent.id === task.claimedBy)?.skills || [];
+        for (const id of ids) {
+          const item = snapshot.catalogs?.skills?.find(skill => skill.id === id);
+          if (!item || item.modelInvocable === false) {
+            if (/^(local|dsh):/.test(id)) missing.add(item?.name || id);
+            continue;
+          }
+          if (item.registered) lines.push(`   按需用 skill 工具加载 ${JSON.stringify(item.name)}。`);
+          else if (item.path) lines.push(`   按需只读参考本地技能文件 ${JSON.stringify(item.path)}，遵守当前权限，不自动执行脚本。`);
+        }
       });
       lines.push('请按依赖顺序推进，任务验收后再开始后续任务。');
       return lines.join('\n');
@@ -4518,7 +4680,7 @@ window.__ModuleLoader__.load({
       const startSession = props && typeof props.startSession === 'function' ? props.startSession : null;
       const getWorkspaceId = props && typeof props.getWorkspaceId === 'function' ? props.getWorkspaceId : null;
       const getCurrentSessionId = props && typeof props.getCurrentSessionId === 'function' ? props.getCurrentSessionId : null;
-      const [data, setData] = useState(null);
+      const [board, setData] = useState(null);
       const [loadError, setLoadError] = useState('');
       const [syncError, setSyncError] = useState('');
       const [lastSync, setLastSync] = useState(0);
@@ -4535,6 +4697,25 @@ window.__ModuleLoader__.load({
       const [toast, setToast] = useState(null);
       const toastTimer = useRef(null);
       const dataRef = useRef(null);
+      const sessionId = getCurrentSessionId?.();
+      const [scan, setScan] = useState(0);
+      const [result, setResult] = useState(null);
+      const discovery = result && result.sessionId === sessionId ? result : { sessionId, loading: true, skills: [], warnings: [] };
+      const data = useMemo(() => board && ({ ...board, catalogs: { ...board.catalogs,
+        skills: [...discovery.skills, ...board.catalogs.skills] } }), [board, discovery.skills]);
+
+      // Keep large catalogs and filesystem I/O out of the three-second board poll.
+      useEffect(() => {
+        const controller = new AbortController();
+        setResult(previous => ({ sessionId, loading: true, warnings: [], skills: previous && previous.sessionId === sessionId ? previous.skills : [] }));
+        readSkills(sessionId, scan ? { refresh: '1' } : {}, controller.signal).then(value => {
+          if (!controller.signal.aborted) setResult({ ...value, sessionId, loading: false });
+        }).catch(err => {
+          if (!controller.signal.aborted) setResult(previous => ({ ...previous, loading: false, stale: true,
+            warnings: [err.message || '本机技能加载失败。', '目录未更新，请重试。'] }));
+        });
+        return () => controller.abort();
+      }, [sessionId, scan]);
 
       useEffect(() => {
         dataRef.current = data;
@@ -4589,7 +4770,7 @@ window.__ModuleLoader__.load({
                 'content-type': 'application/json',
                 'x-dsh-hive-request': '1',
               },
-              body: JSON.stringify({ type, payload, requestId: requestId || uid() }),
+              body: JSON.stringify({ type, payload, rootSessionId: sessionId, requestId: requestId || uid() }),
             });
             try {
               body = await response.json();
@@ -4616,7 +4797,7 @@ window.__ModuleLoader__.load({
           }
           return failure;
         },
-        [refresh],
+        [refresh, sessionId],
       );
 
       const notify = useCallback((message) => {
@@ -4668,6 +4849,7 @@ window.__ModuleLoader__.load({
       }, [tasks, page, query, agentFilter, statusFilter]);
 
       const goPage = useCallback((next, agentId = '') => {
+        if (next === 4 || next === 3) setScan(value => value + 1);
         setPage(next);
         setAgentFilter(agentId ? String(agentId) : '');
         setStatusFilter('');
@@ -4717,8 +4899,13 @@ window.__ModuleLoader__.load({
       const timeZone = data.workspace.timezone;
 
       const openTask = (id) => setDialog({ kind: 'task-detail', taskId: id });
+      const openDispatch = (flow) => {
+        setScan(value => value + 1);
+        setResult(previous => previous && ({ ...previous, loading: true }));
+        setDialog({ kind: 'flow-swarm', flow });
+      };
 
-      const toolsRow = page === COMMAND_PAGE ? null : page >= 4
+      const toolsRow = page === COMMAND_PAGE || page === 4 ? null : page >= 5
         ? h(
             'div',
             { className: 'hive-tools' },
@@ -4869,7 +5056,7 @@ window.__ModuleLoader__.load({
       if (page === COMMAND_PAGE) {
         const rootSessionId = getCurrentSessionId?.();
         boardArea = h(CommandCenter, { key: rootSessionId || 'offline', rootSessionId, snapshot: data, agentMap,
-          openTask, openSession, onDispatch: flow => setDialog({ kind: 'flow-swarm', flow }) });
+          openTask, openSession, onDispatch: openDispatch });
       } else if (page === 0) {
         if (stats.total === 0) {
           boardArea = h(
@@ -4910,7 +5097,7 @@ window.__ModuleLoader__.load({
             if (!result.ok) notify(result.error || '删除失败。');
             else notify(`已删除任务流「${flow.name}」，其中的任务保留但不归属任务流。`);
           },
-          onSwarm: (flow) => setDialog({ kind: 'flow-swarm', flow }),
+          onSwarm: openDispatch,
         });
       } else if (page === 3) {
         boardArea = h(ExpertCenter, {
@@ -4930,7 +5117,7 @@ window.__ModuleLoader__.load({
           picker: expertPicker,
         });
       } else if (page === 4) {
-        boardArea = h(ResourceCenter, { kind: 'skill', snapshot: data, query, call, notify, startSession, getWorkspaceId });
+        boardArea = h(ResourceCenter, { key: `skill-${sessionId}`, kind: 'skill', snapshot: data, query, setQuery, call, notify, startSession, getWorkspaceId, discovery, reloadSkills: () => setScan(value => value + 1) });
       } else if (page === 5) {
         boardArea = h(ResourceCenter, { kind: 'mcp', snapshot: data, query, call, notify, startSession, getWorkspaceId });
       } else if (page === 6) {
@@ -5030,9 +5217,9 @@ window.__ModuleLoader__.load({
         const editing = dialog.flow || null;
         dialogNode = h(FlowEditDialog, { flow: editing, call, notify, onClose: () => setDialog(null) });
       } else if (dialog?.kind === 'flow-swarm') {
-        dialogNode = h(FlowSwarmDialog, {
+        dialogNode = discovery.loading ? h(Dialog, { title: '正在读取任务技能…', onClose: () => setDialog(null) }) : h(FlowSwarmDialog, {
           flow: dialog.flow,
-          snapshot: data,
+          snapshot: discovery.stale ? board : data,
           call,
           notify,
           onClose: () => setDialog(null),
@@ -5140,7 +5327,8 @@ window.__ModuleLoader__.load({
                     { className: 'hive-sub' },
                     `共 ${(data.catalogs.skills || []).length} 个 Skill`,
                     h('span', { className: 'hive-subSep' }, '/'),
-                    '管理所有 Agent 可用的技能',
+                    discovery.loading ? '正在读取 DSH 和本机技能…' : `DSH 已注册 ${discovery.skills.filter(item => item.registered).length} · 本地文件 ${discovery.skills.filter(item => !item.registered).length} · 手动导入 ${board.catalogs.skills.length}。在 Agent 中心绑定技能。`,
+                    !discovery.sessionId ? ' 未选择主会话，暂不包含项目技能。' : '',
                   )
                 : page === 5
                   ? h(
@@ -5505,11 +5693,22 @@ window.__ModuleLoader__.load({
 
     /* resource centers */
     .hive-resourceGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .hive-searchWrap.hive-skillSearch { margin-left: 0; order: 0; }
+    .hive-skillBody, .hive-skillPath { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .hive-skillBody { padding: 14px; font-size: 13px; line-height: 1.6; background: var(--hive-surface-2); border-radius: 8px; }
+    .hive-skillDesc { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+    .hive-skillPicks { max-height: 32vh; overflow-y: auto; margin-top: 10px; overflow-wrap: anywhere; }
+    .hive-skillFilters .hive-catTabs { margin-bottom: 12px; }
+    .hive-skillFilters .hive-catTab:disabled { opacity: .48; cursor: default; }
+    .hive-skillFilters .hive-select { height: 30px; font-size: 12px; }
+    .hive-skillTag { flex: none; padding: 3px 7px; border-radius: 6px; font-size: 11px; background: var(--hive-surface-2); color: var(--hive-muted); }
+    .hive-skillPager { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 6px; margin-top: 20px; color: var(--hive-muted); }
+    .hive-skillPager .hive-btn { min-width: 30px; padding: 0 8px; }
     .hive-resourceCard { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px 14px; border: 1px solid var(--hive-line); border-radius: 14px; background: var(--hive-surface); transition: border-color .16s ease, box-shadow .16s ease; }
     .hive-resourceCard:hover { border-color: color-mix(in srgb, var(--hive-ink) 32%, var(--hive-line)); box-shadow: 0 10px 26px -16px rgba(16, 46, 34, .3); }
     .hive-resourceHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
     .hive-resourceName { font-size: 16px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
-    .hive-resourceId { display: block; margin-top: 2px; color: var(--hive-muted); }
+    .hive-resourceId { display: block; margin-top: 2px; color: var(--hive-muted); overflow-wrap: anywhere; }
     .hive-resourceWhen { margin: 8px 0 0 !important; padding: 6px 9px; border-radius: 8px; background: var(--hive-surface-2); color: var(--hive-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
     .hive-resourceWhen b { color: var(--hive-ink-lit); font-weight: 650; margin-right: 4px; }
     .hive-resourceFiles { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
@@ -5520,7 +5719,7 @@ window.__ModuleLoader__.load({
     .hive-fileHint { color: var(--hive-muted); font-size: 12px; }
     .hive-resourceDesc { margin: 10px 0 0 !important; color: var(--hive-text); font-size: 12.5px; line-height: 1.65; overflow-wrap: anywhere; }
     .hive-resourceContent { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 6px 0 0 !important; color: var(--hive-muted); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
-    .hive-resourceFoot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
+    .hive-resourceFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hive-line); }
     .hive-resourceUsage { color: var(--hive-muted); font-size: 11.5px; white-space: nowrap; }
     .hive-resourceActions { display: flex; align-items: center; gap: 6px; }
 
@@ -5771,6 +5970,7 @@ window.__ModuleLoader__.load({
       .hive-board { grid-template-columns: repeat(4, minmax(232px, 1fr)); overflow-x: auto; padding-bottom: 8px; }
     }
     @container (max-width: 820px) {
+      .hive-resourceGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .hive-brandSub { display: none; }
       .hive-syncLabel { display: none; }
       .hive-overview { display: block; padding: 22px 24px; }
@@ -5785,6 +5985,7 @@ window.__ModuleLoader__.load({
       .hive-detailBadges { justify-content: flex-start; margin-top: 8px; }
     }
     @container (max-width: 640px) {
+      .hive-resourceGrid { grid-template-columns: 1fr; }
       .hive-content { padding: 18px 14px 40px; }
       .hive-topbar { padding: 9px 14px; }
       .hive-nav { flex-wrap: wrap; height: auto; row-gap: 0; column-gap: 18px; }
@@ -5871,6 +6072,6 @@ window.__ModuleLoader__.load({
       }, HivePanel));
     }
 
-    return { inject: ['slots'], apply, __test: { taskSignal, dependencyTrace, computeFlowLayout, FlowPanel, FlowMiniCard, buildFlowDispatchPrompt, FlowEditDialog, FlowSwarmDialog } };
+    return { inject: ['slots'], apply, __test: { skillCategory, skillPage, taskSignal, dependencyTrace, computeFlowLayout, FlowPanel, FlowMiniCard, buildFlowDispatchPrompt, FlowEditDialog, FlowSwarmDialog } };
   },
 });

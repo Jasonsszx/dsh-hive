@@ -43,7 +43,7 @@
     }
   },
   "scripts": {
-    "check": "node --check index.js && node --check lib/store.js && node --check lib/routes.js && node --check client.js",
+    "check": "node --check index.js && node --check lib/store.js && node --check lib/skills.js && node --check lib/routes.js && node --check client.js",
     "test": "node --test test/*.test.mjs"
   },
   "engines": {
